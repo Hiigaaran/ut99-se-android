@@ -1,0 +1,841 @@
+From dea2a5d2dfabc563874c83065de9a5890ba62f45 Mon Sep 17 00:00:00 2001
+From: Hiigaaran <7771808+Hiigaaran@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 15:47:36 -0300
+Subject: [PATCH] Network stage 2: engine client joins a UT 436 server up to
+ the map load
+
+- Net/NetConnection: client connection with packet acks, resends of unacked
+  reliable bunches, in-order delivery per channel and the control channel
+  handshake (HELLO, CHALLENGE, NETSPEED/LOGIN, USES, WELCOME, JOIN).
+- The CHALLENGE answer was derived as a black box from 18 pairs recorded from
+  the original client (tools/net/fakesrv.py): rotl(C,16) ^ C*0xED ^ 0x93FE92CE.
+- A server address as start URL makes Engine::ConnectToServer join, build the
+  package map (export counts of the announced generation) and load the map the
+  server names. Actor channels are logged with their class (TMale1, Mover0,
+  ShockCore...); replicated actors are not created yet.
+- Package::GetExportName assigned through a reference while walking outers,
+  overwriting the export table, and was off by one. Fixed.
+- SURREAL_NETDEBUG can name extra classes to dump replication tables.
+- tools/net: handshake probe client, fake server for challenge probing, package
+  reader; proxy survives clients quitting.
+- docs/multiplayer.md: challenge formula, package map, actor channel open and
+  RPC parameter layout as observed.
+
+Offline play unchanged (DM-Deck16][ checked on the emulator).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt                      |   2 +
+ SurrealEngine/Engine.cpp            | 208 ++++++++++++++++-
+ SurrealEngine/Engine.h              |  17 ++
+ SurrealEngine/Net/NetConnection.cpp | 331 ++++++++++++++++++++++++++++
+ SurrealEngine/Net/NetConnection.h   | 107 +++++++++
+ SurrealEngine/Package/Package.cpp   |  14 +-
+ SurrealEngine/Package/Package.h     |   1 +
+ 7 files changed, 669 insertions(+), 11 deletions(-)
+ create mode 100644 engine/SurrealEngine/Net/NetConnection.cpp
+ create mode 100644 engine/SurrealEngine/Net/NetConnection.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index fe0ab1b..8689b61 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -719,6 +719,8 @@ set(SURREALCOMMON_SOURCES
+ 	SurrealEngine/Net/BitStream.h
+ 	SurrealEngine/Net/NetPacket.cpp
+ 	SurrealEngine/Net/NetPacket.h
++	SurrealEngine/Net/NetConnection.cpp
++	SurrealEngine/Net/NetConnection.h
+ 	SurrealEngine/Net/NetSocket.cpp
+ 	SurrealEngine/Net/NetSocket.h
+ 	SurrealEngine/Net/Replication.cpp
+diff --git a/SurrealEngine/Engine.cpp b/SurrealEngine/Engine.cpp
+index 4b9bff8..67ffcd5 100644
+--- a/SurrealEngine/Engine.cpp
++++ b/SurrealEngine/Engine.cpp
+@@ -39,6 +39,9 @@
+ #include "Packages/Engine/Resources/USound.h"
+ #include "Packages/Engine/USurrealClient.h"
+ #include "Net/Replication.h"
++#include "Net/NetConnection.h"
++#include <chrono>
++#include <thread>
+ #include "Packages/Engine/Subsystems/UGameEngine.h"
+ #include "Packages/Engine/Subsystems/USurrealRenderDevice.h"
+ #include "Packages/Engine/Subsystems/USurrealAudioDevice.h"
+@@ -161,13 +164,29 @@ void Engine::Run()
+ 	if (!LaunchInfo.noEntryMap)
+ 		LoadEntryMap();
+ 
+-	if (LaunchInfo.url.empty())
+-		LoadMap(GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap")));
+-	else
+-		LoadMap(UnrealURL(GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap")), LaunchInfo.url));
++	UnrealURL startURL = LaunchInfo.url.empty() ?
++		GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap")) :
++		UnrealURL(GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap")), LaunchInfo.url);
++
++	// A server address instead of a map name joins a network game (work in progress, see docs/multiplayer.md).
++	bool joinedServer = false;
++	if (IsServerAddress(startURL.Map))
++	{
++		joinedServer = ConnectToServer(startURL);
++		if (!joinedServer)
++			startURL = GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap"));
++	}
++
++	LoadMap(startURL);
+ 
+ 	LoginPlayer();
+ 
++	if (joinedServer)
++	{
++		LevelInfo->NetMode() = NM_Client;
++		netConnection->Join();
++	}
++
+ 	auto objprop = GC::Alloc<UObjectProperty>(NameString(), nullptr, ObjectFlags::NoFlags);
+ 	auto vecprop = GC::Alloc<UStructProperty>(NameString(), nullptr, ObjectFlags::NoFlags);
+ 	auto rotprop = GC::Alloc<UStructProperty>(NameString(), nullptr, ObjectFlags::NoFlags);
+@@ -194,6 +213,16 @@ void Engine::Run()
+ 
+ 		TotalTime += realTimeElapsed;
+ 
++		if (netConnection)
++		{
++			netConnection->Tick(TotalTime);
++			if (netConnection->GetState() == NetClientConnection::State::Failed)
++			{
++				LogMessage("Net: disconnected: " + netConnection->GetError());
++				netConnection.reset();
++			}
++		}
++
+ 		CollectDestroyedActors(false);
+ 
+ 		if (ConfigDirty)
+@@ -986,6 +1015,16 @@ std::map<std::string, std::string> Engine::CreateTravelInfo(bool transferItems)
+ 
+ // Logs the replicated fields of an actor's class and how their conditions evaluate on this
+ // side. Development aid for the network code (SURREAL_NETDEBUG=1).
++void Engine::NetDebugDumpReplication(UClass* cls)
++{
++	NetClassInfo* info = NetClassInfo::Get(cls);
++	for (size_t i = 0; i < info->Records().size(); i++)
++	{
++		const NetRepRecord& rec = info->Records()[i];
++		LogMessage("NetRepC " + cls->Name.ToString() + " " + std::to_string(i) + " " + rec.DeclaringClass->Name.ToString() + "." + rec.Field->Name.ToString() + (rec.ArrayIndex ? "[" + std::to_string(rec.ArrayIndex) + "]" : std::string()) + (rec.IsFunction ? " (function)" : "") + " @" + std::to_string(rec.ConditionOffset));
++	}
++}
++
+ void Engine::NetDebugDumpReplication(UActor* actor)
+ {
+ 	NetClassInfo* info = NetClassInfo::Get(actor->Class);
+@@ -997,12 +1036,156 @@ void Engine::NetDebugDumpReplication(UActor* actor)
+ 		if (rec.IsFunction) functions++; else properties++;
+ 		if (value) active++;
+ 		LogMessage("NetRep " + std::to_string(i) + " " + rec.DeclaringClass->Name.ToString() + "." + rec.Field->Name.ToString() +
+-			(rec.ArrayIndex ? "[" + std::to_string(rec.ArrayIndex) + "]" : std::string()) + (rec.IsFunction ? " (function)" : "") + " = " + (value ? "true" : "false"));
++			(rec.ArrayIndex ? "[" + std::to_string(rec.ArrayIndex) + "]" : std::string()) + (rec.IsFunction ? " (function)" : "") + " = " + (value ? "true" : "false") + " @" + std::to_string(rec.ConditionOffset));
+ 	}
+ 	LogMessage("NetRep " + actor->Class->Name.ToString() + ": " + std::to_string(properties) + " properties, " + std::to_string(functions) +
+ 		" functions, " + std::to_string(active) + " conditions true (Role=" + std::to_string(actor->Role()) + " RemoteRole=" + std::to_string(actor->RemoteRole()) + ")");
+ }
+ 
++bool Engine::IsServerAddress(const std::string& map)
++{
++	// "1.2.3.4", "1.2.3.4:7777", "host.name:7777" or "unreal://..."
++	if (map.rfind("unreal://", 0) == 0)
++		return true;
++	size_t colon = map.find(':');
++	if (colon != std::string::npos)
++		return colon != 1; // not a Windows drive letter
++	bool digitsAndDots = !map.empty();
++	int dots = 0;
++	for (char c : map)
++	{
++		if (c == '.') dots++;
++		else if (c < '0' || c > '9') digitsAndDots = false;
++	}
++	return digitsAndDots && dots == 3;
++}
++
++bool Engine::ConnectToServer(UnrealURL& url)
++{
++	std::string address = url.Map;
++	if (address.rfind("unreal://", 0) == 0)
++		address = address.substr(9);
++	while (!address.empty() && address.back() == '/')
++		address.pop_back();
++
++	std::string name = url.GetOption("Name");
++	if (name.empty())
++		name = packages->GetIniValue("user", "DefaultPlayer", "Name");
++	if (name.empty())
++		name = "Player";
++	std::string playerClass = url.GetOption("Class");
++	if (playerClass.empty())
++		playerClass = packages->GetIniValue("user", "DefaultPlayer", "Class");
++	std::string loginURL = "Index.unr?Name=" + name;
++	if (!playerClass.empty())
++		loginURL += "?Class=" + playerClass;
++	for (const char* option : { "Team", "Skin", "Face", "Voice" })
++	{
++		std::string value = url.GetOption(option);
++		if (value.empty())
++			value = packages->GetIniValue("user", "DefaultPlayer", option);
++		if (!value.empty())
++			loginURL += std::string("?") + option + "=" + value;
++	}
++
++	LogMessage("Net: connecting to " + address);
++	netConnection = std::make_unique<NetClientConnection>();
++	if (!netConnection->Connect(address, loginURL))
++	{
++		LogMessage("Net: " + netConnection->GetError());
++		netConnection.reset();
++		return false;
++	}
++
++	// The map name comes with WELCOME; wait for it here (up to 15 seconds).
++	auto start = std::chrono::steady_clock::now();
++	while (true)
++	{
++		double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
++		netConnection->Tick(elapsed);
++		auto state = netConnection->GetState();
++		if (state == NetClientConnection::State::Welcomed)
++			break;
++		if (state == NetClientConnection::State::Failed || elapsed > 15.0)
++		{
++			LogMessage("Net: could not join " + address + ": " + (state == NetClientConnection::State::Failed ? netConnection->GetError() : std::string("timed out")));
++			netConnection.reset();
++			return false;
++		}
++		std::this_thread::sleep_for(std::chrono::milliseconds(5));
++	}
++
++	// Package map: every package the server uses contributes its exports, in USES order.
++	netPackageMap.clear();
++	uint32_t base = 0;
++	for (const auto& use : netConnection->GetPackageUses())
++	{
++		Package* package = nullptr;
++		try
++		{
++			package = packages->GetPackage(NameString(use.Package));
++		}
++		catch (const std::exception&)
++		{
++		}
++		int count = package ? NetPackageObjectCount(package, use.Generation) : 0;
++		if (!package)
++			LogMessage("Net: missing package " + use.Package + " (" + use.FileName + ")");
++		LogMessage("Net: uses " + use.Package + " gen " + std::to_string(use.Generation) + " exports " + std::to_string(count));
++		netPackageMap.push_back({ package, base, (uint32_t)count });
++		base += count;
++	}
++	netConnection->PackageMapSize = base;
++	LogMessage("Net: welcome to " + netConnection->GetLevel() + ", " + std::to_string(netConnection->GetPackageUses().size()) +
++		" packages, " + std::to_string(base) + " objects in the package map");
++
++	netConnection->OnActorChannelOpened = [this](uint32_t channel, uint32_t objectIndex) {
++		LogMessage("Net: channel " + std::to_string(channel) + " opened for " + NetObjectName(objectIndex));
++	};
++	netConnection->OnActorChannelClosed = [](uint32_t channel) {
++		LogMessage("Net: channel " + std::to_string(channel) + " closed");
++	};
++
++	url.Map = netConnection->GetLevel();
++	return true;
++}
++
++// Number of objects a package had at a generation (the server announces it in USES). Later
++// generations only append exports, so the map stays compatible with older clients.
++int Engine::NetPackageObjectCount(Package* package, int generation)
++{
++	int count = package->GetExportCount();
++	FILE* file = fopen(package->GetPackageFilePath().c_str(), "rb");
++	if (!file)
++		return count;
++	uint8_t header[60];
++	if (fread(header, 1, sizeof(header), file) == sizeof(header))
++	{
++		auto u16 = [&](int pos) { return (int)(header[pos] | (header[pos + 1] << 8)); };
++		auto i32 = [&](int pos) { return (int)(header[pos] | (header[pos + 1] << 8) | (header[pos + 2] << 16) | ((uint32_t)header[pos + 3] << 24)); };
++		int version = u16(4);
++		int generationCount = i32(52);
++		if (version >= 68 && generation > 0 && generation <= generationCount && fseek(file, 56 + (generation - 1) * 8, SEEK_SET) == 0)
++		{
++			uint8_t entry[8];
++			if (fread(entry, 1, 8, file) == 8)
++				count = (int)(entry[0] | (entry[1] << 8) | (entry[2] << 16) | ((uint32_t)entry[3] << 24));
++		}
++	}
++	fclose(file);
++	return count;
++}
++
++std::string Engine::NetObjectName(uint32_t objectIndex)
++{
++	for (const auto& entry : netPackageMap)
++	{
++		if (objectIndex >= entry.Base && objectIndex < entry.Base + entry.Count)
++			return entry.Pkg->GetExportName((int)(objectIndex - entry.Base) + 1);
++	}
++	return "object " + std::to_string(objectIndex);
++}
++
+ void Engine::LoginPlayer()
+ {
+ 	UnrealURL url = LevelInfo->URL;
+@@ -1057,8 +1240,21 @@ void Engine::LoginPlayer()
+ 	viewport->Actor()->Player() = viewport;
+ 	CallEvent(viewport->Actor(), EventName::Possess);
+ 
+-	if (getenv("SURREAL_NETDEBUG"))
++	if (const char* netDebug = getenv("SURREAL_NETDEBUG"))
++	{
+ 		NetDebugDumpReplication(pawn);
++		// SURREAL_NETDEBUG can also name more classes: "1,Botpack.ShockCore,Engine.Mover"
++		std::string list = netDebug;
++		size_t start = list.find(',');
++		while (start != std::string::npos)
++		{
++			size_t end = list.find(',', start + 1);
++			std::string name = list.substr(start + 1, end == std::string::npos ? std::string::npos : end - start - 1);
++			if (UClass* cls = packages->FindClass(name))
++				NetDebugDumpReplication(cls);
++			start = end;
++		}
++	}
+ 
+ 	// Transfer travel actors to the new map
+ 
+diff --git a/SurrealEngine/Engine.h b/SurrealEngine/Engine.h
+index 2fa853e..a5b8a84 100644
+--- a/SurrealEngine/Engine.h
++++ b/SurrealEngine/Engine.h
+@@ -64,6 +64,9 @@ struct MeshFace;
+ 
+ static constexpr int32_t DONT_SAVE_GAME = -2; // Since -1 might be used as the autosave slot in some UE1 games...
+ 
++class NetClientConnection;
++class Package;
++
+ class Engine : public GameWindowHost
+ {
+ public:
+@@ -88,6 +91,20 @@ public:
+ 	bool ConfigDirty = false;
+ 	void LoginPlayer();
+ 	void NetDebugDumpReplication(UActor* actor);
++	void NetDebugDumpReplication(UClass* cls);
++	static bool IsServerAddress(const std::string& map);
++	bool ConnectToServer(UnrealURL& url);
++	std::string NetObjectName(uint32_t objectIndex);
++	int NetPackageObjectCount(Package* package, int generation);
++
++	struct NetPackageMapEntry
++	{
++		Package* Pkg = nullptr;
++		uint32_t Base = 0;
++		uint32_t Count = 0;
++	};
++	std::unique_ptr<NetClientConnection> netConnection;
++	std::vector<NetPackageMapEntry> netPackageMap;
+ 	void PossessSavedPlayer();
+ 
+ 	UObject* FindObject(NameString name, NameString className);
+diff --git a/SurrealEngine/Net/NetConnection.cpp b/SurrealEngine/Net/NetConnection.cpp
+new file mode 100644
+index 0000000..28e717f
+--- /dev/null
++++ b/SurrealEngine/Net/NetConnection.cpp
+@@ -0,0 +1,331 @@
++#include "NetConnection.h"
++
++#include <cstdio>
++#include <cstdlib>
++#include <sstream>
++
++using namespace NetProtocol;
++
++int32_t NetClientConnection::ChallengeResponse(uint32_t challenge)
++{
++	uint32_t rotated = (challenge << 16) | (challenge >> 16);
++	return (int32_t)(rotated ^ (challenge * 0xEDu) ^ 0x93FE92CEu);
++}
++
++bool NetClientConnection::Connect(const std::string& address, const std::string& url, int speed)
++{
++	Close();
++	error.clear();
++	if (!NetAddress::Resolve(address, 7777, server))
++	{
++		Fail("Could not resolve " + address);
++		return false;
++	}
++	if (!socket.Open(0))
++	{
++		Fail("Could not open a UDP socket");
++		return false;
++	}
++	loginURL = url;
++	netSpeed = speed;
++	state = State::Connecting;
++	SendControl({ "HELLO REVISION=0 MINVER=400 VER=436" }, true);
++	return true;
++}
++
++void NetClientConnection::Close()
++{
++	socket.Close();
++	state = State::Closed;
++	outPacketId = 0;
++	pendingAcks.clear();
++	sendQueue.clear();
++	unacknowledged.clear();
++	channels.clear();
++	uses.clear();
++	welcomeLevel.clear();
++	PackageMapSize = 0;
++}
++
++void NetClientConnection::Join()
++{
++	if (state == State::Welcomed)
++	{
++		SendControl({ "JOIN" });
++		state = State::Joined;
++	}
++}
++
++void NetClientConnection::Fail(const std::string& message)
++{
++	error = message;
++	state = State::Failed;
++}
++
++void NetClientConnection::SendControl(const std::vector<std::string>& messages, bool open)
++{
++	NetBunch bunch;
++	bunch.bControl = true;
++	bunch.bOpen = open;
++	bunch.bReliable = true;
++	bunch.ChIndex = 0;
++	bunch.ChType = ChType_Control;
++	for (const std::string& msg : messages)
++		bunch.Data.WriteString(msg);
++	if (open)
++		channels[0].Type = ChType_Control;
++	QueueReliable(std::move(bunch));
++}
++
++void NetClientConnection::QueueReliable(NetBunch bunch)
++{
++	ChannelState& ch = channels[bunch.ChIndex];
++	ch.OutSequence = (ch.OutSequence + 1) % MaxChSequence;
++	bunch.ChSequence = ch.OutSequence;
++	sendQueue.push_back(std::move(bunch));
++}
++
++void NetClientConnection::Tick(double time)
++{
++	now = time;
++	if (state == State::Closed || state == State::Failed)
++		return;
++
++	uint8_t buffer[2048];
++	while (true)
++	{
++		NetAddress from;
++		int size = socket.ReceiveFrom(from, buffer, sizeof(buffer));
++		if (size <= 0)
++			break;
++		if (from != server)
++			continue;
++		lastReceiveTime = now;
++		HandleDatagram(buffer, size, now);
++	}
++
++	if (lastReceiveTime == 0.0)
++		lastReceiveTime = now;
++	if (now - lastReceiveTime > 20.0)
++	{
++		Fail("Connection timed out");
++		return;
++	}
++
++	// Reliable bunches not acknowledged within a second go out again.
++	for (auto it = unacknowledged.begin(); it != unacknowledged.end();)
++	{
++		if (now - it->SentTime > 1.0)
++		{
++			sendQueue.push_back(it->Bunch);
++			it = unacknowledged.erase(it);
++		}
++		else
++		{
++			++it;
++		}
++	}
++
++	if (!pendingAcks.empty() || !sendQueue.empty() || now - lastSendTime > 0.5)
++		SendPacket(now);
++}
++
++void NetClientConnection::SendPacket(double time)
++{
++	do
++	{
++		uint32_t packetId = outPacketId;
++		outPacketId = (outPacketId + 1) % MaxPacketId;
++
++		NetPacketWriter writer(packetId);
++		for (uint32_t ack : pendingAcks)
++			writer.WriteAck(ack);
++		pendingAcks.clear();
++
++		while (!sendQueue.empty())
++		{
++			NetBunch& bunch = sendQueue.front();
++			if (writer.BitCount() + NetPacketWriter::BunchBits(bunch) + 1 > MaxPacketSize * 8 && writer.BitCount() > 32)
++				break;
++			writer.WriteBunch(bunch);
++			if (bunch.bReliable)
++				unacknowledged.push_back({ bunch, packetId, time });
++			sendQueue.pop_front();
++		}
++
++		std::vector<uint8_t> datagram = writer.Finish();
++		socket.SendTo(server, datagram.data(), datagram.size());
++		lastSendTime = time;
++	} while (!sendQueue.empty());
++}
++
++void NetClientConnection::HandleDatagram(const uint8_t* data, size_t size, double time)
++{
++	NetIncomingPacket packet;
++	if (!ParseNetPacket(data, size, packet))
++		return;
++
++	pendingAcks.push_back(packet.PacketId);
++
++	for (uint32_t ack : packet.Acks)
++	{
++		for (auto it = unacknowledged.begin(); it != unacknowledged.end();)
++		{
++			if (it->PacketId == ack)
++				it = unacknowledged.erase(it);
++			else
++				++it;
++		}
++	}
++
++	for (NetIncomingBunch& bunch : packet.Bunches)
++	{
++		HandleBunch(bunch);
++		if (state == State::Failed)
++			return;
++	}
++}
++
++void NetClientConnection::HandleBunch(NetIncomingBunch& bunch)
++{
++	auto found = channels.find(bunch.ChIndex);
++	if (found == channels.end())
++	{
++		if (!bunch.bOpen && !bunch.bReliable)
++			return; // unreliable data for a channel we never saw opened
++		found = channels.emplace(bunch.ChIndex, ChannelState()).first;
++		found->second.Type = bunch.ChType;
++	}
++	ChannelState& ch = found->second;
++
++	if (!bunch.bReliable)
++	{
++		DeliverBunch(bunch);
++		return;
++	}
++
++	uint32_t expected = (ch.InSequence + 1) % MaxChSequence;
++	if (bunch.ChSequence == expected)
++	{
++		ch.InSequence = expected;
++		DeliverBunch(bunch);
++
++		// Deliver what was waiting for this one.
++		while (true)
++		{
++			auto current = channels.find(bunch.ChIndex);
++			if (current == channels.end())
++				break; // closed by the bunch just delivered
++			auto& state2 = current->second;
++			uint32_t next = (state2.InSequence + 1) % MaxChSequence;
++			auto it = state2.Waiting.find(next);
++			if (it == state2.Waiting.end())
++				break;
++			NetIncomingBunch waiting = it->second.first;
++			std::vector<uint8_t> bytes = std::move(it->second.second);
++			state2.Waiting.erase(it);
++			state2.InSequence = next;
++			waiting.Data = BitReader(bytes.data(), waiting.Data.BitsLeft());
++			DeliverBunch(waiting);
++		}
++	}
++	else
++	{
++		// Ahead of what we expect: keep a copy until the missing ones arrive. Behind: a resend we already have.
++		uint32_t distance = (bunch.ChSequence + MaxChSequence - expected) % MaxChSequence;
++		if (distance < MaxChSequence / 2 && ch.Waiting.find(bunch.ChSequence) == ch.Waiting.end())
++		{
++			BitWriter copy;
++			BitReader reader = bunch.Data;
++			size_t bits = reader.BitsLeft();
++			while (!reader.AtEnd())
++				copy.WriteBit(reader.ReadBit());
++			NetIncomingBunch stored = bunch;
++			stored.Data = BitReader(nullptr, bits);
++			ch.Waiting[bunch.ChSequence] = { stored, copy.Data() };
++		}
++	}
++}
++
++void NetClientConnection::DeliverBunch(NetIncomingBunch& bunch)
++{
++	auto it = channels.find(bunch.ChIndex);
++	uint32_t type = it != channels.end() ? it->second.Type : bunch.ChType;
++
++	if (type == ChType_Control || bunch.ChIndex == 0)
++	{
++		BitReader reader = bunch.Data;
++		while (reader.BitsLeft() >= 8 && state != State::Failed)
++		{
++			std::string message = reader.ReadString();
++			if (reader.IsError())
++				break;
++			HandleControlMessage(message);
++		}
++		return;
++	}
++
++	if (type == ChType_Actor)
++	{
++		BitReader reader = bunch.Data;
++		if (bunch.bOpen && PackageMapSize > 0)
++		{
++			reader.ReadBit(); // always 0 in the captures
++			uint32_t objectIndex = reader.ReadInt(PackageMapSize);
++			if (OnActorChannelOpened)
++				OnActorChannelOpened(bunch.ChIndex, objectIndex);
++		}
++		if (OnActorBunch)
++			OnActorBunch(bunch.ChIndex, reader);
++		if (bunch.bClose)
++		{
++			if (OnActorChannelClosed)
++				OnActorChannelClosed(bunch.ChIndex);
++			channels.erase(bunch.ChIndex);
++		}
++	}
++}
++
++static std::string GetParam(const std::string& message, const std::string& key)
++{
++	std::string pattern = key + "=";
++	size_t pos = message.find(pattern);
++	while (pos != std::string::npos && pos > 0 && message[pos - 1] != ' ')
++		pos = message.find(pattern, pos + 1);
++	if (pos == std::string::npos)
++		return {};
++	pos += pattern.size();
++	size_t end = message.find(' ', pos);
++	return message.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
++}
++
++void NetClientConnection::HandleControlMessage(const std::string& message)
++{
++	if (message.rfind("CHALLENGE", 0) == 0)
++	{
++		uint32_t challenge = (uint32_t)std::strtoul(GetParam(message, "CHALLENGE").c_str(), nullptr, 10);
++		std::string login = "LOGIN RESPONSE=" + std::to_string(ChallengeResponse(challenge)) + " URL=" + loginURL;
++		SendControl({ "NETSPEED " + std::to_string(netSpeed), login });
++		state = State::LoggingIn;
++	}
++	else if (message.rfind("USES", 0) == 0)
++	{
++		PackageUse use;
++		use.Guid = GetParam(message, "GUID");
++		use.Package = GetParam(message, "PKG");
++		use.FileName = GetParam(message, "FNAME");
++		use.Flags = std::atoi(GetParam(message, "FLAGS").c_str());
++		use.Size = std::atoi(GetParam(message, "SIZE").c_str());
++		use.Generation = std::atoi(GetParam(message, "GEN").c_str());
++		uses.push_back(use);
++	}
++	else if (message.rfind("WELCOME", 0) == 0)
++	{
++		welcomeLevel = GetParam(message, "LEVEL");
++		state = State::Welcomed;
++	}
++	else if (message.rfind("FAILURE", 0) == 0 || message.rfind("UPGRADE", 0) == 0)
++	{
++		Fail(message);
++	}
++}
+diff --git a/SurrealEngine/Net/NetConnection.h b/SurrealEngine/Net/NetConnection.h
+new file mode 100644
+index 0000000..30ed05d
+--- /dev/null
++++ b/SurrealEngine/Net/NetConnection.h
+@@ -0,0 +1,107 @@
++#pragma once
++
++#include "NetSocket.h"
++#include "NetPacket.h"
++#include <cstdint>
++#include <deque>
++#include <functional>
++#include <map>
++#include <string>
++#include <vector>
++
++// Client side connection to an Unreal Engine 1 server (UT 436 protocol, see docs/multiplayer.md).
++// Owns the UDP socket, numbers and acknowledges packets, resends reliable bunches that were
++// not acknowledged and delivers reliable bunches in order per channel.
++class NetClientConnection
++{
++public:
++	enum class State
++	{
++		Closed,
++		Connecting,   // HELLO sent, waiting for CHALLENGE
++		LoggingIn,    // LOGIN sent, waiting for WELCOME
++		Welcomed,     // WELCOME received, the map can be loaded
++		Joined,       // JOIN sent
++		Failed
++	};
++
++	struct PackageUse
++	{
++		std::string Guid;
++		std::string Package;
++		std::string FileName;
++		int Flags = 0;
++		int Size = 0;
++		int Generation = 0;
++	};
++
++	bool Connect(const std::string& address, const std::string& loginURL, int netSpeed = 2600);
++	void Close();
++
++	// Receives what arrived, handles it and sends what is due. Call it every frame.
++	void Tick(double now);
++
++	void Join();
++
++	State GetState() const { return state; }
++	const std::string& GetError() const { return error; }
++	const std::string& GetLevel() const { return welcomeLevel; }
++	const std::vector<PackageUse>& GetPackageUses() const { return uses; }
++
++	// Called for each actor channel the server opens: channel index and the object index
++	// (class of a spawned actor or a map actor) in the package map.
++	std::function<void(uint32_t channel, uint32_t objectIndex)> OnActorChannelOpened;
++	std::function<void(uint32_t channel)> OnActorChannelClosed;
++	// Called for the bits of every in-order bunch of an actor channel.
++	std::function<void(uint32_t channel, BitReader& data)> OnActorBunch;
++
++	// Total number of objects of the package map, available after WELCOME.
++	uint32_t PackageMapSize = 0;
++
++	// Answer to the server's CHALLENGE, as computed by UT 436 clients (derived from observed pairs).
++	static int32_t ChallengeResponse(uint32_t challenge);
++
++private:
++	struct OutgoingBunch
++	{
++		NetBunch Bunch;
++		uint32_t PacketId = 0;
++		double SentTime = 0.0;
++	};
++
++	struct ChannelState
++	{
++		uint32_t Type = 0;
++		uint32_t OutSequence = 0;
++		uint32_t InSequence = 0; // last reliable sequence delivered
++		std::map<uint32_t, std::pair<NetIncomingBunch, std::vector<uint8_t>>> Waiting; // out of order reliable bunches
++	};
++
++	void SendControl(const std::vector<std::string>& messages, bool open = false);
++	void QueueReliable(NetBunch bunch);
++	void SendPacket(double now);
++	void HandleDatagram(const uint8_t* data, size_t size, double now);
++	void HandleBunch(NetIncomingBunch& bunch);
++	void DeliverBunch(NetIncomingBunch& bunch);
++	void HandleControlMessage(const std::string& message);
++	void Fail(const std::string& message);
++
++	UdpSocket socket;
++	NetAddress server;
++	State state = State::Closed;
++	std::string error;
++	std::string loginURL;
++	int netSpeed = 2600;
++
++	uint32_t outPacketId = 0;
++	std::vector<uint32_t> pendingAcks;
++	std::deque<NetBunch> sendQueue;           // waiting to go out
++	std::vector<OutgoingBunch> unacknowledged; // reliable bunches waiting for an ack
++	std::map<uint32_t, ChannelState> channels;
++	double lastSendTime = 0.0;
++	double lastReceiveTime = 0.0;
++	double now = 0.0;
++
++	std::string welcomeLevel;
++	std::vector<PackageUse> uses;
++};
+diff --git a/SurrealEngine/Package/Package.cpp b/SurrealEngine/Package/Package.cpp
+index 78b0a27..b814939 100644
+--- a/SurrealEngine/Package/Package.cpp
++++ b/SurrealEngine/Package/Package.cpp
+@@ -410,13 +410,17 @@ std::string Package::GetExportName(int objref)
+ 	if (objref <= 0)
+ 		return "None";
+ 
+-	ExportTableEntry& entry = ExportTable[objref];
+-	std::string objname = NameTable[entry.ObjName].Name.ToString();
++	// objref is 1-based like everywhere else. Walk the outers through a pointer: assigning to a
++	// reference here used to overwrite the export table.
++	if (objref > (int)ExportTable.size())
++		return "None";
++	const ExportTableEntry* entry = &ExportTable[objref - 1];
++	std::string objname = NameTable[entry->ObjName].Name.ToString();
+ 
+-	while (entry.ObjOuter != 0)
++	while (entry->ObjOuter > 0 && entry->ObjOuter <= (int)ExportTable.size())
+ 	{
+-		entry = ExportTable[entry.ObjOuter - 1];
+-		objname = NameTable[entry.ObjName].Name.ToString() + '.' + objname;
++		entry = &ExportTable[entry->ObjOuter - 1];
++		objname = NameTable[entry->ObjName].Name.ToString() + '.' + objname;
+ 	}
+ 
+ 	objname = Name.ToString() + '.' + objname;
+diff --git a/SurrealEngine/Package/Package.h b/SurrealEngine/Package/Package.h
+index 716b48b..8244a20 100644
+--- a/SurrealEngine/Package/Package.h
++++ b/SurrealEngine/Package/Package.h
+@@ -44,6 +44,7 @@ public:
+ 	int FindObjectReference(const NameString& className, const NameString& objectName, const NameString& group, bool ignoreGroup = false);
+ 
+ 	std::string GetExportName(int objref);
++	int GetExportCount() const { return (int)ExportTable.size(); }
+ 
+ 	template<class T> Array<T*> GetAllObjects();
+ 
+-- 
+2.56.1.windows.2
+
