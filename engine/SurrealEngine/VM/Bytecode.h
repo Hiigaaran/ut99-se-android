@@ -45,6 +45,14 @@ public:
 		return -1;
 	}
 
+	// Expression that starts at a bytecode offset, or nullptr. Used for the replication
+	// conditions stored in a class's script (UProperty/UFunction::ReplicationOffset).
+	Expression* FindExpression(uint16_t offset) const
+	{
+		auto it = OffsetToExpression.find(offset);
+		return it != OffsetToExpression.end() ? it->second : nullptr;
+	}
+
 	Array<Expression*> Statements;
 
 private:

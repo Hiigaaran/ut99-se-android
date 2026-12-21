@@ -87,6 +87,7 @@ public:
 	// so ini files are written while the game runs instead of only on exit.
 	bool ConfigDirty = false;
 	void LoginPlayer();
+	void NetDebugDumpReplication(UActor* actor);
 	void PossessSavedPlayer();
 
 	UObject* FindObject(NameString name, NameString className);

@@ -38,6 +38,7 @@
 #include "Packages/Engine/Resources/UMusic.h"
 #include "Packages/Engine/Resources/USound.h"
 #include "Packages/Engine/USurrealClient.h"
+#include "Net/Replication.h"
 #include "Packages/Engine/Subsystems/UGameEngine.h"
 #include "Packages/Engine/Subsystems/USurrealRenderDevice.h"
 #include "Packages/Engine/Subsystems/USurrealAudioDevice.h"
@@ -983,6 +984,25 @@ std::map<std::string, std::string> Engine::CreateTravelInfo(bool transferItems)
 	return travelInfo;
 }
 
+// Logs the replicated fields of an actor's class and how their conditions evaluate on this
+// side. Development aid for the network code (SURREAL_NETDEBUG=1).
+void Engine::NetDebugDumpReplication(UActor* actor)
+{
+	NetClassInfo* info = NetClassInfo::Get(actor->Class);
+	int properties = 0, functions = 0, active = 0;
+	for (size_t i = 0; i < info->Records().size(); i++)
+	{
+		const NetRepRecord& rec = info->Records()[i];
+		bool value = NetClassInfo::EvalCondition(rec, actor);
+		if (rec.IsFunction) functions++; else properties++;
+		if (value) active++;
+		LogMessage("NetRep " + std::to_string(i) + " " + rec.DeclaringClass->Name.ToString() + "." + rec.Field->Name.ToString() +
+			(rec.ArrayIndex ? "[" + std::to_string(rec.ArrayIndex) + "]" : std::string()) + (rec.IsFunction ? " (function)" : "") + " = " + (value ? "true" : "false"));
+	}
+	LogMessage("NetRep " + actor->Class->Name.ToString() + ": " + std::to_string(properties) + " properties, " + std::to_string(functions) +
+		" functions, " + std::to_string(active) + " conditions true (Role=" + std::to_string(actor->Role()) + " RemoteRole=" + std::to_string(actor->RemoteRole()) + ")");
+}
+
 void Engine::LoginPlayer()
 {
 	UnrealURL url = LevelInfo->URL;
@@ -1036,6 +1056,9 @@ void Engine::LoginPlayer()
 	viewport->Actor() = pawn;
 	viewport->Actor()->Player() = viewport;
 	CallEvent(viewport->Actor(), EventName::Possess);
+
+	if (getenv("SURREAL_NETDEBUG"))
+		NetDebugDumpReplication(pawn);
 
 	// Transfer travel actors to the new map
 

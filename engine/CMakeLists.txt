@@ -715,6 +715,14 @@ set(SURREALCOMMON_SOURCES
 	SurrealEngine/Packages/Engine/Subsystems/USurrealAudioDevice.cpp
 	SurrealEngine/Packages/Engine/Subsystems/USurrealAudioDevice.h
 	SurrealEngine/Packages/Engine/Subsystems/USurrealNetworkDevice.cpp
+	SurrealEngine/Net/BitStream.cpp
+	SurrealEngine/Net/BitStream.h
+	SurrealEngine/Net/NetPacket.cpp
+	SurrealEngine/Net/NetPacket.h
+	SurrealEngine/Net/NetSocket.cpp
+	SurrealEngine/Net/NetSocket.h
+	SurrealEngine/Net/Replication.cpp
+	SurrealEngine/Net/Replication.h
 	SurrealEngine/Packages/Engine/Subsystems/USurrealNetworkDevice.h
 	SurrealEngine/Packages/Engine/Subsystems/USurrealRenderDevice.cpp
 	SurrealEngine/Packages/Engine/Subsystems/USurrealRenderDevice.h
