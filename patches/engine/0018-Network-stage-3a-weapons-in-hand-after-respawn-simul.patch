@@ -1,0 +1,360 @@
+From f37c92c7b32524ee55695af9be2e7b656cf1da46 Mon Sep 17 00:00:00 2001
+From: Hiigaaran <7771808+Hiigaaran@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 18:59:49 -0300
+Subject: [PATCH] Network stage 3a: weapons in hand after respawn,
+ simulated-only calls, pawn prediction
+
+- NetConnection: reliable sequences go on per channel index after a channel
+  closes; the server keeps counting, so a reopened channel (the new weapon after
+  a respawn) waited forever before.
+- NetClientWorld: references to actors whose channel opens later are kept and
+  filled in when it opens (Pawn.Weapon arriving before the weapon's channel).
+- An actor that only simulates runs simulated script functions only, not just
+  simulated events (natives always run).
+- Pawns that only simulate move by their replicated velocity between updates;
+  the server sends no Physics for them.
+- SURREAL_NETDEBUG options: props, refs, anim, track.
+
+Tested against a UT 436 server with 7 bots: primary and alternate fire, ammo,
+damage and kills; the weapon is back in hand after respawning.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ SurrealEngine/Engine.cpp             | 41 ++++++++++++++++-
+ SurrealEngine/Net/NetClientWorld.cpp | 68 ++++++++++++++++++++++++++++
+ SurrealEngine/Net/NetClientWorld.h   | 10 ++++
+ SurrealEngine/Net/NetConnection.cpp  | 27 ++++++++---
+ SurrealEngine/Net/NetConnection.h    |  2 +
+ SurrealEngine/VM/Frame.h             |  2 +-
+ 6 files changed, 141 insertions(+), 9 deletions(-)
+
+diff --git a/SurrealEngine/Engine.cpp b/SurrealEngine/Engine.cpp
+index 43381bd..3454eee 100644
+--- a/SurrealEngine/Engine.cpp
++++ b/SurrealEngine/Engine.cpp
+@@ -67,6 +67,7 @@
+ #include "GameWindow.h"
+ #include "RenderDevice/RenderDevice.h"
+ #include "VM/Frame.h"
++#include "Packages/Engine/Actors/Inventory/UWeapon.h"
+ #include "VM/ScriptCall.h"
+ #include "Video/VideoPlayer.h"
+ #include "Utils/Convert.h"
+@@ -223,6 +224,8 @@ void Engine::Run()
+ 			else
+ 			{
+ 				UpdateNetClientView();
++				if (netWorld)
++					netWorld->PredictSimulatedPawns(levelElapsed);
+ 			}
+ 		}
+ 
+@@ -1262,7 +1265,15 @@ void Engine::StartNetClient()
+ 			netConnection->SendActorBunch(channel, data, reliable);
+ 	};
+ 	Frame::RemoteCall = [](UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args) {
+-		return engine->netWorld && engine->netWorld->TrySendFunction(func, instance, args);
++		if (!engine->netWorld)
++			return false;
++		if (engine->netWorld->TrySendFunction(func, instance, args))
++			return true;
++		// An actor that only simulates here runs simulated script functions only; natives always run.
++		if (AnyFlags(func->FuncFlags, FunctionFlags::Simulated) || AnyFlags(func->FuncFlags, FunctionFlags::Native))
++			return false;
++		UActor* actor = UObject::TryCast<UActor>(instance);
++		return actor && actor->Role() < ROLE_AutonomousProxy;
+ 	};
+ 
+ 	// Until the server sends our pawn, look at the map from a spectator at a player start.
+@@ -1323,6 +1334,13 @@ void Engine::UpdateNetClientView()
+ 			float d = length(other->Location() - pawn->Location());
+ 			if (d < best) { best = d; nearest = other; }
+ 		}
++		if (nearest && strstr(netDebugValue, "track"))
++		{
++			const vec3& l = nearest->Location();
++			const vec3& v = nearest->Velocity();
++			LogMessage("Net: track " + nearest->Name.ToString() + " t " + std::to_string(TotalTime) + " at " + std::to_string((int)l.x) + "," + std::to_string((int)l.y) + "," + std::to_string((int)l.z) +
++				" vel " + std::to_string((int)v.x) + "," + std::to_string((int)v.y) + "," + std::to_string((int)v.z) + " phys " + std::to_string((int)nearest->Physics()));
++		}
+ 		if (nearest)
+ 		{
+ 			vec3 dir = nearest->Location() - pawn->Location();
+@@ -1331,6 +1349,23 @@ void Engine::UpdateNetClientView()
+ 		}
+ 	}
+ 
++	if (pawn && netDebugValue && strstr(netDebugValue, "anim"))
++	{
++		static std::string lastAnim;
++		for (UActor* a : Level->Actors)
++		{
++			UWeapon* w = UObject::TryCast<UWeapon>(a);
++			if (!w || w->Owner() != pawn)
++				continue;
++			std::string text = w->Name.ToString() + " " + w->GetStateName().ToString() + " " + w->AnimSequence().ToString() + " rate " + std::to_string(w->AnimRate()) + (pawn->Weapon() == w ? " (current)" : "");
++			if (pawn->Weapon() == w && text != lastAnim)
++			{
++				lastAnim = text;
++				LogMessage("Net: anim " + text + " frame " + std::to_string(w->AnimFrame()) + " at " + std::to_string(TotalTime));
++			}
++		}
++	}
++
+ 	if (netDebugValue)
+ 	{
+ 		static float nextReport = 0.0f;
+@@ -1340,6 +1375,10 @@ void Engine::UpdateNetClientView()
+ 			const vec3& l = pawn->Location();
+ 			LogMessage("Net: pawn state " + pawn->GetStateName().ToString() + " at " + std::to_string((int)l.x) + "," + std::to_string((int)l.y) + "," + std::to_string((int)l.z) +
+ 				" yaw " + std::to_string(pawn->Rotation().Yaw) + " physics " + std::to_string((int)pawn->Physics()) + ", sent " + netWorld->SentSummary());
++			UWeapon* w = pawn->Weapon();
++			LogMessage("Net:   weapon " + (w ? w->Name.ToString() + " state " + w->GetStateName().ToString() + " owner " + (w->Owner() ? w->Owner()->Name.ToString() : std::string("None")) +
++				" deleted " + std::to_string((int)w->bDeleteMe()) + " mesh " + (w->Mesh() ? w->Mesh()->Name.ToString() : std::string("None")) + " hidden " + std::to_string((int)w->bHidden()) + " anim " + w->AnimSequence().ToString() + " rate " + std::to_string(w->AnimRate()) + " frame " + std::to_string(w->AnimFrame()) + " last " + std::to_string(w->AnimLast()) : std::string("None")) +
++				", inventory " + (pawn->Inventory() ? pawn->Inventory()->Name.ToString() : std::string("None")));
+ 			for (UActor* a : Level->Actors)
+ 			{
+ 				UPawn* other = UObject::TryCast<UPawn>(a);
+diff --git a/SurrealEngine/Net/NetClientWorld.cpp b/SurrealEngine/Net/NetClientWorld.cpp
+index 8011944..3f524af 100644
+--- a/SurrealEngine/Net/NetClientWorld.cpp
++++ b/SurrealEngine/Net/NetClientWorld.cpp
+@@ -88,7 +88,12 @@ UObject* NetClientWorld::ReadObject(BitReader& reader)
+ 		uint32_t channel = reader.ReadInt(NetProtocol::MaxChannels);
+ 		auto it = channels.find(channel);
+ 		if (it == channels.end() || !it->second.Actor || it->second.Actor->bDeleteMe())
++		{
++			// The bunch that opens the channel can come after the one that refers to it.
++			if (channel != 0 && (it == channels.end() || (!it->second.Actor && !it->second.Broken)))
++				unresolvedChannel = channel;
+ 			return nullptr;
++		}
+ 		return it->second.Actor;
+ 	}
+ 	return ResolveObject(reader.ReadInt(objectCount));
+@@ -230,6 +235,8 @@ bool NetClientWorld::ReadProperty(UActor* actor, NetClassInfo* info, BitReader&
+ 		error = "index " + std::to_string(index) + " out of range";
+ 		return false;
+ 	}
++	if (getenv("SURREAL_NETDEBUG") && strstr(getenv("SURREAL_NETDEBUG"), "props") && actor)
++		LogMessage("Net: prop " + actor->Name.ToString() + "." + records[index].Field->Name.ToString());
+ 
+ 	const NetRepRecord& record = records[index];
+ 	if (record.IsFunction)
+@@ -261,11 +268,31 @@ bool NetClientWorld::ReadProperty(UActor* actor, NetClassInfo* info, BitReader&
+ 	}
+ 
+ 	void* data = static_cast<uint8_t*>(actor->PropertyData.Data) + prop->DataOffset.DataOffset + element * prop->ElementPitch();
++	unresolvedChannel = 0;
+ 	if (!ReadValue(prop, data, reader, error))
+ 	{
+ 		error = prop->Name.ToString() + ": " + error;
+ 		return false;
+ 	}
++
++	// A newer value replaces an older pending one for the same property.
++	for (auto it = pendingReferences.begin(); it != pendingReferences.end();)
++	{
++		if (it->second.Actor == actor && it->second.Prop == prop && it->second.Element == element)
++			it = pendingReferences.erase(it);
++		else
++			++it;
++	}
++	if (unresolvedChannel != 0 && UObject::TryCast<UObjectProperty>(prop))
++		pendingReferences.insert({ unresolvedChannel, { actor, prop, element } });
++	if (getenv("SURREAL_NETDEBUG") && strstr(getenv("SURREAL_NETDEBUG"), "refs") && UObject::TryCast<UObjectProperty>(prop))
++	{
++		UObject* value = *static_cast<UObject**>(data);
++		LogMessage("Net: ref " + actor->Name.ToString() + "." + prop->Name.ToString() + " = " + (value ? value->Name.ToString() : std::string("None")) +
++			(unresolvedChannel ? " (waiting for channel " + std::to_string(unresolvedChannel) + ")" : ""));
++	}
++	unresolvedChannel = 0;
++
+ 	AfterPropertyChange(actor, prop);
+ 	return true;
+ }
+@@ -393,6 +420,7 @@ void NetClientWorld::ChannelOpened(uint32_t channelIndex, uint32_t objectIndex)
+ 	{
+ 		channel.Actor = actor; // an actor of the map
+ 		actorChannels[actor] = channelIndex;
++		ResolvePendingReferences(channelIndex, actor);
+ 	}
+ 	else
+ 	{
+@@ -409,6 +437,7 @@ void NetClientWorld::ChannelClosed(uint32_t channelIndex)
+ 	UActor* actor = it->second.Actor;
+ 	bool spawned = UObject::TryCast<UClass>(it->second.Object) != nullptr;
+ 	channels.erase(it);
++	pendingReferences.erase(channelIndex);
+ 	if (actor)
+ 		actorChannels.erase(actor);
+ 	if (actor && spawned && !actor->bDeleteMe())
+@@ -466,6 +495,9 @@ void NetClientWorld::ReceiveBunch(uint32_t channelIndex, BitReader& reader)
+ 		}
+ 	}
+ 
++	if (pendingReferences.count(channelIndex))
++		ResolvePendingReferences(channelIndex, actor);
++
+ 	if (!localPawn && actor->Role() == NetRole_AutonomousProxy && UObject::TryCast<UPlayerPawn>(actor))
+ 	{
+ 		localPawn = actor;
+@@ -680,3 +712,39 @@ std::string NetClientWorld::SentSummary()
+ 	sentCounts.clear();
+ 	return text;
+ }
++
++void NetClientWorld::ResolvePendingReferences(uint32_t channel, UActor* target)
++{
++	auto range = pendingReferences.equal_range(channel);
++	std::vector<PendingReference> refs;
++	for (auto it = range.first; it != range.second; ++it)
++		refs.push_back(it->second);
++	pendingReferences.erase(range.first, range.second);
++
++	for (const PendingReference& ref : refs)
++	{
++		if (!ref.Actor || ref.Actor->bDeleteMe() || !target || target->bDeleteMe())
++			continue;
++		auto objProp = static_cast<UObjectProperty*>(ref.Prop);
++		if (objProp->ObjectClass && !target->IsA(objProp->ObjectClass->Name))
++			continue;
++		void* data = static_cast<uint8_t*>(ref.Actor->PropertyData.Data) + ref.Prop->DataOffset.DataOffset + ref.Element * ref.Prop->ElementPitch();
++		*static_cast<UObject**>(data) = target;
++		AfterPropertyChange(ref.Actor, ref.Prop);
++	}
++}
++
++void NetClientWorld::PredictSimulatedPawns(float elapsed)
++{
++	if (elapsed <= 0.0f)
++		return;
++	for (auto& it : channels)
++	{
++		UPawn* pawn = UObject::TryCast<UPawn>(it.second.Actor);
++		if (!pawn || pawn == localPawn || pawn->bDeleteMe() || pawn->Role() != NetRole_SimulatedProxy || pawn->Physics() != PHYS_None)
++			continue;
++		vec3 delta = pawn->Velocity() * elapsed;
++		if (delta.x != 0.0f || delta.y != 0.0f || delta.z != 0.0f)
++			pawn->MoveSmooth(delta);
++	}
++}
+diff --git a/SurrealEngine/Net/NetClientWorld.h b/SurrealEngine/Net/NetClientWorld.h
+index 6ff33d9..fb14146 100644
+--- a/SurrealEngine/Net/NetClientWorld.h
++++ b/SurrealEngine/Net/NetClientWorld.h
+@@ -56,6 +56,10 @@ public:
+ 	// Sends a call of a replicated function to the server when its replication condition says it
+ 	// runs there (ServerMove and friends, called by the game's own script). False: run it here.
+ 	std::string SentSummary();
++
++	// Moves the pawns that only simulate here by their replicated velocity between updates:
++	// the server does not send Physics for them.
++	void PredictSimulatedPawns(float elapsed);
+ 	bool TrySendFunction(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args);
+ 
+ 	// Set by the engine: queues a bunch for an actor channel.
+@@ -86,6 +90,12 @@ private:
+ 	std::map<uint32_t, Channel> channels;
+ 	std::unordered_map<UActor*, uint32_t> actorChannels;
+ 	std::map<std::string, int> sentCounts;
++
++	// A reference to an actor whose channel is not open yet: filled in when it opens.
++	struct PendingReference { UActor* Actor; UProperty* Prop; int Element; };
++	std::multimap<uint32_t, PendingReference> pendingReferences;
++	uint32_t unresolvedChannel = 0; // set by ReadObject
++	void ResolvePendingReferences(uint32_t channel, UActor* target);
+ 	std::map<std::pair<UClass*, UFunction*>, int> functionRecords; // -1: not replicated
+ 	UActor* localPawn = nullptr;
+ 	std::set<std::string> reported;
+diff --git a/SurrealEngine/Net/NetConnection.cpp b/SurrealEngine/Net/NetConnection.cpp
+index ca63e77..473a552 100644
+--- a/SurrealEngine/Net/NetConnection.cpp
++++ b/SurrealEngine/Net/NetConnection.cpp
+@@ -73,7 +73,10 @@ void NetClientConnection::SendControl(const std::vector<std::string>& messages,
+ 	for (const std::string& msg : messages)
+ 		bunch.Data.WriteString(msg);
+ 	if (open)
++	{
+ 		channels[0].Type = ChType_Control;
++		channels[0].Open = true;
++	}
+ 	QueueReliable(std::move(bunch));
+ }
+ 
+@@ -204,12 +207,12 @@ void NetClientConnection::HandleDatagram(const uint8_t* data, size_t size, doubl
+ void NetClientConnection::HandleBunch(NetIncomingBunch& bunch)
+ {
+ 	auto found = channels.find(bunch.ChIndex);
+-	if (found == channels.end())
++	if (found == channels.end() || !found->second.Open)
+ 	{
+ 		if (!bunch.bOpen && !bunch.bReliable)
+-			return; // unreliable data for a channel we never saw opened
+-		found = channels.emplace(bunch.ChIndex, ChannelState()).first;
+-		found->second.Type = bunch.ChType;
++			return; // unreliable data for a channel that is not open
++		if (found == channels.end())
++			found = channels.emplace(bunch.ChIndex, ChannelState()).first;
+ 	}
+ 	ChannelState& ch = found->second;
+ 
+@@ -264,8 +267,13 @@ void NetClientConnection::HandleBunch(NetIncomingBunch& bunch)
+ 
+ void NetClientConnection::DeliverBunch(NetIncomingBunch& bunch)
+ {
+-	auto it = channels.find(bunch.ChIndex);
+-	uint32_t type = it != channels.end() ? it->second.Type : bunch.ChType;
++	ChannelState& ch = channels[bunch.ChIndex];
++	if (bunch.bOpen || !ch.Open)
++	{
++		ch.Type = bunch.ChType;
++		ch.Open = true;
++	}
++	uint32_t type = ch.Type;
+ 
+ 	if (type == ChType_Control || bunch.ChIndex == 0)
+ 	{
+@@ -296,7 +304,12 @@ void NetClientConnection::DeliverBunch(NetIncomingBunch& bunch)
+ 		{
+ 			if (OnActorChannelClosed)
+ 				OnActorChannelClosed(bunch.ChIndex);
+-			channels.erase(bunch.ChIndex);
++			auto closed = channels.find(bunch.ChIndex);
++			if (closed != channels.end())
++			{
++				closed->second.Open = false;
++				closed->second.Type = 0;
++			}
+ 		}
+ 	}
+ }
+diff --git a/SurrealEngine/Net/NetConnection.h b/SurrealEngine/Net/NetConnection.h
+index 5eaaeae..2dc62ab 100644
+--- a/SurrealEngine/Net/NetConnection.h
++++ b/SurrealEngine/Net/NetConnection.h
+@@ -75,6 +75,8 @@ private:
+ 	struct ChannelState
+ 	{
+ 		uint32_t Type = 0;
++		bool Open = false;
++		// The reliable sequences go on counting when a channel index is closed and opened again.
+ 		uint32_t OutSequence = 0;
+ 		uint32_t InSequence = 0; // last reliable sequence delivered
+ 		std::map<uint32_t, std::pair<NetIncomingBunch, std::vector<uint8_t>>> Waiting; // out of order reliable bunches
+diff --git a/SurrealEngine/VM/Frame.h b/SurrealEngine/VM/Frame.h
+index 8835f24..b9ff1bc 100644
+--- a/SurrealEngine/VM/Frame.h
++++ b/SurrealEngine/VM/Frame.h
+@@ -58,7 +58,7 @@ public:
+ 	static ExpressionValue Call(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args);
+ 
+ 	// Network client: returns true when the call was sent to the server instead (a replicated
+-	// function whose condition says it runs on the other side).
++	// function whose condition says it runs on the other side) or must not run here.
+ 	static bool (*RemoteCall)(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args);
+ 	static std::string GetCallstack();
+ 	static std::string GetDisassembly(Expression* statement);
+-- 
+2.56.1.windows.2
+

@@ -37,8 +37,10 @@ They apply on top of the base commit with `git am`.
 | 0015 | Network stage 1: UDP socket, UE1 packet framing and replication tables (new `Net/` folder, debug log behind `SURREAL_NETDEBUG`) |
 | 0016 | Network stage 2: client connection to UT 436 servers up to the map load; fix `Package::GetExportName` overwriting the export table |
 | 0017 | Network stage 2b: replicated actors, `ServerMove` and the VM hook for calls sent to the server; simulated-only events and state code on a client |
+| 0018 | Network stage 3a: channel sequences kept across reopen, references to channels not open yet, non-simulated calls skipped on simulated proxies, movement prediction for other pawns |
+| 0019 | Network stage 3b: package GUID check and downloads (HTTP redirect or file channel) into `Cache/`, `Net/HttpGet`, connection failure messages |
 
 Most changes are under `#ifdef __ANDROID__` or in Android-only files, so desktop builds behave
 as upstream.
-Patches 0014 to 0017 are the exception. 0015 to 0017 add the `Net/` code, which only runs when the start URL is a server address (or for a debug log). 0016 also fixes `Package::GetExportName` for every platform. In 0014, the actor cleanup, the mesh change and the ini fixes apply to every
+Patches 0014 to 0019 are the exception. 0015 to 0019 add the `Net/` code, which only runs when the start URL is a server address (or for a debug log); 0019 adds `PackageManager::FindPackageFile` and `SetPackageFile`, used only when joining. 0016 also fixes `Package::GetExportName` for every platform. In 0014, the actor cleanup, the mesh change and the ini fixes apply to every
 platform.
