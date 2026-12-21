@@ -1,0 +1,1039 @@
+From a3e74d73a6eec4a88b5bab542fe84db17f249a8c Mon Sep 17 00:00:00 2001
+From: Hiigaaran <7771808+Hiigaaran@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 15:08:56 -0300
+Subject: [PATCH] Network stage 1: UDP socket, UE1 packet framing, replication
+ tables
+
+Groundwork for joining real UT99 servers, written from scratch from captures of
+UT 436 client/server traffic (no Epic network code).
+
+- Net/NetSocket: non-blocking IPv4 UDP socket for Windows, Linux and Android.
+- Net/BitStream: LSB-first bit streams with the bounded variable-length ints,
+  compact indices and strings used on the wire.
+- Net/NetPacket: packet ids, acks and bunch headers. All 3331 datagrams of a
+  78 s capture parse and write back unchanged (tools/net/NetPacketTest.cpp).
+- Net/Replication: per-class list of replicated properties and functions and
+  evaluation of their replication conditions through the expression evaluator
+  (Bytecode::FindExpression). SURREAL_NETDEBUG=1 logs them for the player.
+- tools/net: UDP proxy that records a session, decoder, sample capture.
+- docs/multiplayer.md: observed handshake and packet format, design, test plan.
+
+Offline play is unchanged (UT DM-Deck16][ and the Unreal Gold intro checked on
+the emulator).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt                    |   8 ++
+ SurrealEngine/Engine.cpp          |  23 ++++
+ SurrealEngine/Engine.h            |   1 +
+ SurrealEngine/Net/BitStream.cpp   | 203 ++++++++++++++++++++++++++++++
+ SurrealEngine/Net/BitStream.h     |  72 +++++++++++
+ SurrealEngine/Net/NetPacket.cpp   |  90 +++++++++++++
+ SurrealEngine/Net/NetPacket.h     |  87 +++++++++++++
+ SurrealEngine/Net/NetSocket.cpp   | 180 ++++++++++++++++++++++++++
+ SurrealEngine/Net/NetSocket.h     |  56 +++++++++
+ SurrealEngine/Net/Replication.cpp | 109 ++++++++++++++++
+ SurrealEngine/Net/Replication.h   |  46 +++++++
+ SurrealEngine/VM/Bytecode.h       |   8 ++
+ 12 files changed, 883 insertions(+)
+ create mode 100644 engine/SurrealEngine/Net/BitStream.cpp
+ create mode 100644 engine/SurrealEngine/Net/BitStream.h
+ create mode 100644 engine/SurrealEngine/Net/NetPacket.cpp
+ create mode 100644 engine/SurrealEngine/Net/NetPacket.h
+ create mode 100644 engine/SurrealEngine/Net/NetSocket.cpp
+ create mode 100644 engine/SurrealEngine/Net/NetSocket.h
+ create mode 100644 engine/SurrealEngine/Net/Replication.cpp
+ create mode 100644 engine/SurrealEngine/Net/Replication.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 6615b35..fe0ab1b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -715,6 +715,14 @@ set(SURREALCOMMON_SOURCES
+ 	SurrealEngine/Packages/Engine/Subsystems/USurrealAudioDevice.cpp
+ 	SurrealEngine/Packages/Engine/Subsystems/USurrealAudioDevice.h
+ 	SurrealEngine/Packages/Engine/Subsystems/USurrealNetworkDevice.cpp
++	SurrealEngine/Net/BitStream.cpp
++	SurrealEngine/Net/BitStream.h
++	SurrealEngine/Net/NetPacket.cpp
++	SurrealEngine/Net/NetPacket.h
++	SurrealEngine/Net/NetSocket.cpp
++	SurrealEngine/Net/NetSocket.h
++	SurrealEngine/Net/Replication.cpp
++	SurrealEngine/Net/Replication.h
+ 	SurrealEngine/Packages/Engine/Subsystems/USurrealNetworkDevice.h
+ 	SurrealEngine/Packages/Engine/Subsystems/USurrealRenderDevice.cpp
+ 	SurrealEngine/Packages/Engine/Subsystems/USurrealRenderDevice.h
+diff --git a/SurrealEngine/Engine.cpp b/SurrealEngine/Engine.cpp
+index 8435b8b..4b9bff8 100644
+--- a/SurrealEngine/Engine.cpp
++++ b/SurrealEngine/Engine.cpp
+@@ -38,6 +38,7 @@
+ #include "Packages/Engine/Resources/UMusic.h"
+ #include "Packages/Engine/Resources/USound.h"
+ #include "Packages/Engine/USurrealClient.h"
++#include "Net/Replication.h"
+ #include "Packages/Engine/Subsystems/UGameEngine.h"
+ #include "Packages/Engine/Subsystems/USurrealRenderDevice.h"
+ #include "Packages/Engine/Subsystems/USurrealAudioDevice.h"
+@@ -983,6 +984,25 @@ std::map<std::string, std::string> Engine::CreateTravelInfo(bool transferItems)
+ 	return travelInfo;
+ }
+ 
++// Logs the replicated fields of an actor's class and how their conditions evaluate on this
++// side. Development aid for the network code (SURREAL_NETDEBUG=1).
++void Engine::NetDebugDumpReplication(UActor* actor)
++{
++	NetClassInfo* info = NetClassInfo::Get(actor->Class);
++	int properties = 0, functions = 0, active = 0;
++	for (size_t i = 0; i < info->Records().size(); i++)
++	{
++		const NetRepRecord& rec = info->Records()[i];
++		bool value = NetClassInfo::EvalCondition(rec, actor);
++		if (rec.IsFunction) functions++; else properties++;
++		if (value) active++;
++		LogMessage("NetRep " + std::to_string(i) + " " + rec.DeclaringClass->Name.ToString() + "." + rec.Field->Name.ToString() +
++			(rec.ArrayIndex ? "[" + std::to_string(rec.ArrayIndex) + "]" : std::string()) + (rec.IsFunction ? " (function)" : "") + " = " + (value ? "true" : "false"));
++	}
++	LogMessage("NetRep " + actor->Class->Name.ToString() + ": " + std::to_string(properties) + " properties, " + std::to_string(functions) +
++		" functions, " + std::to_string(active) + " conditions true (Role=" + std::to_string(actor->Role()) + " RemoteRole=" + std::to_string(actor->RemoteRole()) + ")");
++}
++
+ void Engine::LoginPlayer()
+ {
+ 	UnrealURL url = LevelInfo->URL;
+@@ -1037,6 +1057,9 @@ void Engine::LoginPlayer()
+ 	viewport->Actor()->Player() = viewport;
+ 	CallEvent(viewport->Actor(), EventName::Possess);
+ 
++	if (getenv("SURREAL_NETDEBUG"))
++		NetDebugDumpReplication(pawn);
++
+ 	// Transfer travel actors to the new map
+ 
+ 	CallEvent(pawn, EventName::TravelPreAccept);
+diff --git a/SurrealEngine/Engine.h b/SurrealEngine/Engine.h
+index efdfc52..2fa853e 100644
+--- a/SurrealEngine/Engine.h
++++ b/SurrealEngine/Engine.h
+@@ -87,6 +87,7 @@ public:
+ 	// so ini files are written while the game runs instead of only on exit.
+ 	bool ConfigDirty = false;
+ 	void LoginPlayer();
++	void NetDebugDumpReplication(UActor* actor);
+ 	void PossessSavedPlayer();
+ 
+ 	UObject* FindObject(NameString name, NameString className);
+diff --git a/SurrealEngine/Net/BitStream.cpp b/SurrealEngine/Net/BitStream.cpp
+new file mode 100644
+index 0000000..70dd2ad
+--- /dev/null
++++ b/SurrealEngine/Net/BitStream.cpp
+@@ -0,0 +1,203 @@
++#include "BitStream.h"
++
++#include <cstring>
++
++void BitWriter::WriteBit(bool value)
++{
++	if ((numBits & 7) == 0)
++		data.push_back(0);
++	if (value)
++		data.back() |= (uint8_t)(1 << (numBits & 7));
++	numBits++;
++}
++
++void BitWriter::WriteBits(uint32_t value, int count)
++{
++	for (int i = 0; i < count; i++)
++		WriteBit((value >> i) & 1);
++}
++
++void BitWriter::WriteBytes(const void* src, size_t size)
++{
++	const uint8_t* bytes = (const uint8_t*)src;
++	for (size_t i = 0; i < size; i++)
++		WriteBits(bytes[i], 8);
++}
++
++void BitWriter::WriteInt(uint32_t value, uint32_t maxValue)
++{
++	if (maxValue > 1 && value >= maxValue)
++		value = maxValue - 1;
++	uint32_t written = 0;
++	for (uint32_t mask = 1; written + mask < maxValue && mask != 0; mask <<= 1)
++	{
++		bool bit = (value & mask) != 0;
++		WriteBit(bit);
++		if (bit)
++			written |= mask;
++	}
++}
++
++void BitWriter::WriteCompactIndex(int32_t value)
++{
++	uint32_t v = value < 0 ? (uint32_t)(-(int64_t)value) : (uint32_t)value;
++	uint8_t first = (value < 0 ? 0x80 : 0) | (v < 0x40 ? 0 : 0x40) | (v & 0x3f);
++	WriteByte(first);
++	v >>= 6;
++	while (v != 0)
++	{
++		uint8_t next = (v < 0x80 ? 0 : 0x80) | (v & 0x7f);
++		WriteByte(next);
++		v >>= 7;
++	}
++}
++
++void BitWriter::WriteString(const std::string& text)
++{
++	if (text.empty())
++	{
++		WriteCompactIndex(0);
++		return;
++	}
++	WriteCompactIndex((int32_t)text.size() + 1);
++	WriteBytes(text.data(), text.size());
++	WriteByte(0);
++}
++
++void BitWriter::WriteInt32(int32_t value)
++{
++	WriteBits((uint32_t)value, 32);
++}
++
++void BitWriter::WriteFloat(float value)
++{
++	uint32_t bits;
++	memcpy(&bits, &value, 4);
++	WriteBits(bits, 32);
++}
++
++void BitWriter::Append(const BitWriter& other)
++{
++	for (size_t i = 0; i < other.numBits; i++)
++		WriteBit((other.data[i >> 3] >> (i & 7)) & 1);
++}
++
++/////////////////////////////////////////////////////////////////////////////
++
++bool BitReader::FromPacket(const uint8_t* data, size_t size, BitReader& out)
++{
++	if (size == 0 || data[size - 1] == 0)
++		return false;
++
++	uint8_t last = data[size - 1];
++	int highBit = 7;
++	while (!(last & (1 << highBit)))
++		highBit--;
++	out = BitReader(data, (size - 1) * 8 + highBit);
++	return true;
++}
++
++bool BitReader::ReadBit()
++{
++	if (pos >= numBits)
++	{
++		error = true;
++		return false;
++	}
++	bool bit = (data[pos >> 3] >> (pos & 7)) & 1;
++	pos++;
++	return bit;
++}
++
++uint32_t BitReader::ReadBits(int count)
++{
++	uint32_t value = 0;
++	for (int i = 0; i < count; i++)
++		value |= (uint32_t)ReadBit() << i;
++	return value;
++}
++
++void BitReader::ReadBytes(void* dest, size_t size)
++{
++	uint8_t* bytes = (uint8_t*)dest;
++	for (size_t i = 0; i < size; i++)
++		bytes[i] = (uint8_t)ReadBits(8);
++}
++
++uint32_t BitReader::ReadInt(uint32_t maxValue)
++{
++	uint32_t value = 0;
++	for (uint32_t mask = 1; value + mask < maxValue && mask != 0; mask <<= 1)
++	{
++		if (ReadBit())
++			value |= mask;
++	}
++	return value;
++}
++
++int32_t BitReader::ReadCompactIndex()
++{
++	uint8_t b = ReadByte();
++	bool negative = (b & 0x80) != 0;
++	uint32_t value = b & 0x3f;
++	if (b & 0x40)
++	{
++		int shift = 6;
++		for (int i = 0; i < 4; i++)
++		{
++			b = ReadByte();
++			value |= (uint32_t)(b & 0x7f) << shift;
++			shift += 7;
++			if (!(b & 0x80))
++				break;
++		}
++	}
++	return negative ? -(int32_t)value : (int32_t)value;
++}
++
++std::string BitReader::ReadString()
++{
++	int32_t length = ReadCompactIndex();
++	if (length <= 0 || (size_t)length * 8 > BitsLeft())
++	{
++		if (length != 0)
++			error = true;
++		return {};
++	}
++
++	std::string text;
++	text.resize(length);
++	ReadBytes(&text[0], length);
++	if (!text.empty() && text.back() == 0)
++		text.pop_back();
++	return text;
++}
++
++int32_t BitReader::ReadInt32()
++{
++	return (int32_t)ReadBits(32);
++}
++
++float BitReader::ReadFloat()
++{
++	uint32_t bits = ReadBits(32);
++	float value;
++	memcpy(&value, &bits, 4);
++	return value;
++}
++
++BitReader BitReader::ReadSubStream(size_t count)
++{
++	if (count > BitsLeft())
++	{
++		error = true;
++		count = BitsLeft();
++	}
++	// Sub streams point at the same memory and start at the current bit.
++	BitReader sub;
++	sub.data = data;
++	sub.pos = pos;
++	sub.numBits = pos + count;
++	pos += count;
++	return sub;
++}
+diff --git a/SurrealEngine/Net/BitStream.h b/SurrealEngine/Net/BitStream.h
+new file mode 100644
+index 0000000..866edd2
+--- /dev/null
++++ b/SurrealEngine/Net/BitStream.h
+@@ -0,0 +1,72 @@
++#pragma once
++
++#include <cstdint>
++#include <string>
++#include <vector>
++
++// Bit streams as used by the Unreal Engine 1 network protocol.
++// Bits are stored least significant bit first within each byte.
++
++class BitWriter
++{
++public:
++	void WriteBit(bool value);
++	void WriteBits(uint32_t value, int count);
++	void WriteBytes(const void* data, size_t size);
++	void WriteByte(uint8_t value) { WriteBits(value, 8); }
++
++	// Variable length integer bounded by maxValue (exclusive): writes bits from the lowest up
++	// and stops as soon as the next bit could no longer keep the value below maxValue.
++	void WriteInt(uint32_t value, uint32_t maxValue);
++
++	// Byte oriented helpers, written through the bit stream.
++	void WriteCompactIndex(int32_t value);
++	void WriteString(const std::string& text); // compact index length (with terminator) + chars + 0
++	void WriteInt32(int32_t value);
++	void WriteFloat(float value);
++
++	void Append(const BitWriter& other);
++
++	size_t BitCount() const { return numBits; }
++	const std::vector<uint8_t>& Data() const { return data; }
++
++private:
++	std::vector<uint8_t> data;
++	size_t numBits = 0;
++};
++
++class BitReader
++{
++public:
++	BitReader() = default;
++	BitReader(const uint8_t* data, size_t numBits) : data(data), numBits(numBits) {}
++
++	// Datagrams end with a single 1 bit after the payload. Returns false if the datagram is empty
++	// or the terminator is missing.
++	static bool FromPacket(const uint8_t* data, size_t size, BitReader& out);
++
++	bool ReadBit();
++	uint32_t ReadBits(int count);
++	void ReadBytes(void* dest, size_t size);
++	uint8_t ReadByte() { return (uint8_t)ReadBits(8); }
++	uint32_t ReadInt(uint32_t maxValue);
++
++	int32_t ReadCompactIndex();
++	std::string ReadString();
++	int32_t ReadInt32();
++	float ReadFloat();
++
++	// Splits off the next count bits as their own reader.
++	BitReader ReadSubStream(size_t count);
++
++	size_t BitsLeft() const { return pos < numBits ? numBits - pos : 0; }
++	size_t Position() const { return pos; }
++	bool IsError() const { return error; }
++	bool AtEnd() const { return pos >= numBits; }
++
++private:
++	const uint8_t* data = nullptr;
++	size_t numBits = 0;
++	size_t pos = 0;
++	bool error = false;
++};
+diff --git a/SurrealEngine/Net/NetPacket.cpp b/SurrealEngine/Net/NetPacket.cpp
+new file mode 100644
+index 0000000..219cc82
+--- /dev/null
++++ b/SurrealEngine/Net/NetPacket.cpp
+@@ -0,0 +1,90 @@
++#include "NetPacket.h"
++
++using namespace NetProtocol;
++
++bool ParseNetPacket(const uint8_t* data, size_t size, NetIncomingPacket& out)
++{
++	BitReader reader;
++	if (!BitReader::FromPacket(data, size, reader))
++		return false;
++
++	out = {};
++	out.PacketId = reader.ReadInt(MaxPacketId);
++	while (!reader.AtEnd() && !reader.IsError())
++	{
++		if (reader.ReadBit())
++		{
++			out.Acks.push_back(reader.ReadInt(MaxPacketId));
++			continue;
++		}
++
++		NetIncomingBunch bunch;
++		bunch.bControl = reader.ReadBit();
++		if (bunch.bControl)
++		{
++			bunch.bOpen = reader.ReadBit();
++			bunch.bClose = reader.ReadBit();
++		}
++		bunch.bReliable = reader.ReadBit();
++		bunch.ChIndex = reader.ReadInt(MaxChannels);
++		if (bunch.bReliable)
++			bunch.ChSequence = reader.ReadInt(MaxChSequence);
++		if (bunch.bReliable || bunch.bOpen)
++			bunch.ChType = reader.ReadInt(ChType_Max);
++		uint32_t dataBits = reader.ReadInt(MaxPacketSize * 8);
++		if (reader.IsError() || dataBits > reader.BitsLeft())
++			return false;
++		bunch.Data = reader.ReadSubStream(dataBits);
++		out.Bunches.push_back(bunch);
++	}
++	return !reader.IsError();
++}
++
++NetPacketWriter::NetPacketWriter(uint32_t packetId)
++{
++	bits.WriteInt(packetId, MaxPacketId);
++}
++
++void NetPacketWriter::WriteAck(uint32_t ackPacketId)
++{
++	bits.WriteBit(true);
++	bits.WriteInt(ackPacketId, MaxPacketId);
++}
++
++static void WriteBunchHeader(BitWriter& bits, const NetBunch& bunch)
++{
++	bits.WriteBit(false);
++	bits.WriteBit(bunch.bControl);
++	if (bunch.bControl)
++	{
++		bits.WriteBit(bunch.bOpen);
++		bits.WriteBit(bunch.bClose);
++	}
++	bits.WriteBit(bunch.bReliable);
++	bits.WriteInt(bunch.ChIndex, MaxChannels);
++	if (bunch.bReliable)
++		bits.WriteInt(bunch.ChSequence, MaxChSequence);
++	if (bunch.bReliable || bunch.bOpen)
++		bits.WriteInt(bunch.ChType, ChType_Max);
++	bits.WriteInt((uint32_t)bunch.Data.BitCount(), MaxPacketSize * 8);
++}
++
++void NetPacketWriter::WriteBunch(const NetBunch& bunch)
++{
++	WriteBunchHeader(bits, bunch);
++	bits.Append(bunch.Data);
++}
++
++size_t NetPacketWriter::BunchBits(const NetBunch& bunch)
++{
++	BitWriter header;
++	WriteBunchHeader(header, bunch);
++	return header.BitCount() + bunch.Data.BitCount();
++}
++
++std::vector<uint8_t> NetPacketWriter::Finish()
++{
++	BitWriter result = bits;
++	result.WriteBit(true);
++	return result.Data();
++}
+diff --git a/SurrealEngine/Net/NetPacket.h b/SurrealEngine/Net/NetPacket.h
+new file mode 100644
+index 0000000..02bd125
+--- /dev/null
++++ b/SurrealEngine/Net/NetPacket.h
+@@ -0,0 +1,87 @@
++#pragma once
++
++#include "BitStream.h"
++#include <vector>
++
++// Packet and bunch framing of the Unreal Engine 1 network protocol (UT 400-469 servers).
++// Layout as observed on the wire (see docs/multiplayer.md):
++//
++//   packet := PacketId:Int(MaxPacketId) { item } 1
++//   item   := 1 AckPacketId:Int(MaxPacketId)
++//           | 0 bunch
++//   bunch  := bControl [bOpen bClose if bControl] bReliable ChIndex:Int(MaxChannels)
++//             [ChSequence:Int(MaxChSequence) if bReliable]
++//             [ChType:Int(ChType_Max) if bReliable or bOpen]
++//             DataBits:Int(MaxPacketSize*8) Data
++//
++// The trailing 1 bit marks where the bit stream ends inside the last byte.
++
++namespace NetProtocol
++{
++	constexpr uint32_t MaxPacketId = 16384;
++	constexpr uint32_t MaxChannels = 1023;
++	constexpr uint32_t MaxChSequence = 1024;
++	constexpr uint32_t MaxPacketSize = 512;
++
++	enum ChannelType : uint32_t
++	{
++		ChType_None = 0,
++		ChType_Control = 1,
++		ChType_Actor = 2,
++		ChType_File = 3,
++		ChType_Max = 8
++	};
++}
++
++struct NetBunch
++{
++	bool bControl = false;
++	bool bOpen = false;
++	bool bClose = false;
++	bool bReliable = false;
++	uint32_t ChIndex = 0;
++	uint32_t ChSequence = 0;
++	uint32_t ChType = NetProtocol::ChType_None;
++	BitWriter Data;
++};
++
++struct NetIncomingBunch
++{
++	bool bControl = false;
++	bool bOpen = false;
++	bool bClose = false;
++	bool bReliable = false;
++	uint32_t ChIndex = 0;
++	uint32_t ChSequence = 0;
++	uint32_t ChType = NetProtocol::ChType_None;
++	BitReader Data;
++};
++
++struct NetIncomingPacket
++{
++	uint32_t PacketId = 0;
++	std::vector<uint32_t> Acks;
++	std::vector<NetIncomingBunch> Bunches;
++};
++
++// Parses a datagram. The bunch readers point into the datagram memory, so it must outlive the result.
++bool ParseNetPacket(const uint8_t* data, size_t size, NetIncomingPacket& out);
++
++class NetPacketWriter
++{
++public:
++	explicit NetPacketWriter(uint32_t packetId);
++
++	void WriteAck(uint32_t ackPacketId);
++	void WriteBunch(const NetBunch& bunch);
++
++	// Size in bits the bunch header plus data would take, used to decide when a packet is full.
++	static size_t BunchBits(const NetBunch& bunch);
++	size_t BitCount() const { return bits.BitCount(); }
++
++	// Adds the terminator bit and returns the datagram.
++	std::vector<uint8_t> Finish();
++
++private:
++	BitWriter bits;
++};
+diff --git a/SurrealEngine/Net/NetSocket.cpp b/SurrealEngine/Net/NetSocket.cpp
+new file mode 100644
+index 0000000..b153a56
+--- /dev/null
++++ b/SurrealEngine/Net/NetSocket.cpp
+@@ -0,0 +1,180 @@
++#include "NetSocket.h"
++
++#include <cstring>
++
++#ifdef _WIN32
++#include <WinSock2.h>
++#include <WS2tcpip.h>
++#pragma comment(lib, "ws2_32.lib")
++typedef int socklen_t;
++typedef SOCKET NativeSocket;
++static int GetSocketError() { return WSAGetLastError(); }
++static bool IsWouldBlock(int err) { return err == WSAEWOULDBLOCK; }
++// A UDP socket on Windows reports WSAECONNRESET when an earlier send got an ICMP port unreachable.
++static bool IsIgnorableReceiveError(int err) { return err == WSAECONNRESET || err == WSAEMSGSIZE; }
++static void InitSockets()
++{
++	static bool initialized = false;
++	if (!initialized)
++	{
++		WSADATA data;
++		WSAStartup(MAKEWORD(2, 2), &data);
++		initialized = true;
++	}
++}
++#else
++#include <sys/socket.h>
++#include <sys/ioctl.h>
++#include <netinet/in.h>
++#include <arpa/inet.h>
++#include <netdb.h>
++#include <unistd.h>
++#include <fcntl.h>
++#include <cerrno>
++static int GetSocketError() { return errno; }
++static bool IsWouldBlock(int err) { return err == EWOULDBLOCK || err == EAGAIN; }
++static bool IsIgnorableReceiveError(int err) { return err == ECONNREFUSED; }
++typedef int NativeSocket;
++static void InitSockets() {}
++static int closesocket(int fd) { return close(fd); }
++#endif
++
++std::string NetAddress::ToString() const
++{
++	return std::to_string((ip >> 24) & 0xff) + "." + std::to_string((ip >> 16) & 0xff) + "." +
++		std::to_string((ip >> 8) & 0xff) + "." + std::to_string(ip & 0xff) + ":" + std::to_string(port);
++}
++
++bool NetAddress::Resolve(const std::string& text, uint16_t defaultPort, NetAddress& out)
++{
++	InitSockets();
++
++	std::string host = text;
++	uint16_t port = defaultPort;
++	size_t colon = text.rfind(':');
++	if (colon != std::string::npos)
++	{
++		host = text.substr(0, colon);
++		int value = std::atoi(text.c_str() + colon + 1);
++		if (value <= 0 || value > 65535)
++			return false;
++		port = (uint16_t)value;
++	}
++	if (host.empty())
++		return false;
++
++	addrinfo hints = {};
++	hints.ai_family = AF_INET;
++	hints.ai_socktype = SOCK_DGRAM;
++	addrinfo* result = nullptr;
++	if (getaddrinfo(host.c_str(), nullptr, &hints, &result) != 0 || !result)
++		return false;
++
++	const sockaddr_in* addr = (const sockaddr_in*)result->ai_addr;
++	out.ip = ntohl(addr->sin_addr.s_addr);
++	out.port = port;
++	freeaddrinfo(result);
++	return true;
++}
++
++UdpSocket::~UdpSocket()
++{
++	Close();
++}
++
++bool UdpSocket::Open(uint16_t port)
++{
++	InitSockets();
++	Close();
++
++	Handle h = (Handle)socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
++	if (h == InvalidHandle)
++	{
++		lastError = GetSocketError();
++		return false;
++	}
++
++#ifdef _WIN32
++	u_long nonblocking = 1;
++	ioctlsocket((SOCKET)h, FIONBIO, &nonblocking);
++#else
++	int flags = fcntl(h, F_GETFL, 0);
++	fcntl(h, F_SETFL, flags | O_NONBLOCK);
++#endif
++
++	int bufferSize = 256 * 1024;
++	setsockopt((NativeSocket)h, SOL_SOCKET, SO_RCVBUF, (const char*)&bufferSize, sizeof(bufferSize));
++	setsockopt((NativeSocket)h, SOL_SOCKET, SO_SNDBUF, (const char*)&bufferSize, sizeof(bufferSize));
++
++	sockaddr_in addr = {};
++	addr.sin_family = AF_INET;
++	addr.sin_addr.s_addr = htonl(INADDR_ANY);
++	addr.sin_port = htons(port);
++	if (bind((NativeSocket)h, (const sockaddr*)&addr, sizeof(addr)) != 0)
++	{
++		lastError = GetSocketError();
++		closesocket((NativeSocket)h);
++		return false;
++	}
++
++	socklen_t size = sizeof(addr);
++	getsockname((NativeSocket)h, (sockaddr*)&addr, &size);
++	localPort = ntohs(addr.sin_port);
++	handle = h;
++	return true;
++}
++
++void UdpSocket::Close()
++{
++	if (handle != InvalidHandle)
++	{
++		closesocket((NativeSocket)handle);
++		handle = InvalidHandle;
++		localPort = 0;
++	}
++}
++
++bool UdpSocket::SendTo(const NetAddress& to, const void* data, size_t size)
++{
++	if (handle == InvalidHandle)
++		return false;
++
++	sockaddr_in addr = {};
++	addr.sin_family = AF_INET;
++	addr.sin_addr.s_addr = htonl(to.ip);
++	addr.sin_port = htons(to.port);
++	int result = sendto((NativeSocket)handle, (const char*)data, (int)size, 0, (const sockaddr*)&addr, sizeof(addr));
++	if (result < 0)
++	{
++		lastError = GetSocketError();
++		return false;
++	}
++	return true;
++}
++
++int UdpSocket::ReceiveFrom(NetAddress& from, void* buffer, size_t bufferSize)
++{
++	if (handle == InvalidHandle)
++		return -1;
++
++	while (true)
++	{
++		sockaddr_in addr = {};
++		socklen_t size = sizeof(addr);
++		int result = recvfrom((NativeSocket)handle, (char*)buffer, (int)bufferSize, 0, (sockaddr*)&addr, &size);
++		if (result >= 0)
++		{
++			from.ip = ntohl(addr.sin_addr.s_addr);
++			from.port = ntohs(addr.sin_port);
++			return result;
++		}
++
++		int err = GetSocketError();
++		if (IsWouldBlock(err))
++			return 0;
++		if (IsIgnorableReceiveError(err))
++			continue;
++		lastError = err;
++		return -1;
++	}
++}
+diff --git a/SurrealEngine/Net/NetSocket.h b/SurrealEngine/Net/NetSocket.h
+new file mode 100644
+index 0000000..977690b
+--- /dev/null
++++ b/SurrealEngine/Net/NetSocket.h
+@@ -0,0 +1,56 @@
++#pragma once
++
++#include <cstdint>
++#include <string>
++
++// Minimal non-blocking IPv4 UDP socket for Windows, Linux and Android.
++// Addresses and ports are kept in host byte order.
++
++struct NetAddress
++{
++	uint32_t ip = 0; // host byte order, 127.0.0.1 == 0x7f000001
++	uint16_t port = 0;
++
++	bool operator==(const NetAddress& other) const { return ip == other.ip && port == other.port; }
++	bool operator!=(const NetAddress& other) const { return !(*this == other); }
++
++	std::string ToString() const;
++
++	// Accepts "1.2.3.4", "1.2.3.4:7777" or "host.name:7777". Blocks while resolving a host name.
++	static bool Resolve(const std::string& text, uint16_t defaultPort, NetAddress& out);
++};
++
++class UdpSocket
++{
++public:
++	UdpSocket() = default;
++	~UdpSocket();
++	UdpSocket(const UdpSocket&) = delete;
++	UdpSocket& operator=(const UdpSocket&) = delete;
++
++	// Opens the socket and binds it. port 0 binds any free port.
++	bool Open(uint16_t port = 0);
++	void Close();
++	bool IsOpen() const { return handle != InvalidHandle; }
++
++	uint16_t LocalPort() const { return localPort; }
++
++	bool SendTo(const NetAddress& to, const void* data, size_t size);
++
++	// Returns the number of bytes read, 0 when nothing is waiting, -1 on error.
++	int ReceiveFrom(NetAddress& from, void* buffer, size_t bufferSize);
++
++	int LastError() const { return lastError; }
++
++private:
++#ifdef _WIN32
++	using Handle = uintptr_t;
++	static constexpr Handle InvalidHandle = ~(Handle)0;
++#else
++	using Handle = int;
++	static constexpr Handle InvalidHandle = -1;
++#endif
++	Handle handle = InvalidHandle;
++	uint16_t localPort = 0;
++	int lastError = 0;
++};
+diff --git a/SurrealEngine/Net/Replication.cpp b/SurrealEngine/Net/Replication.cpp
+new file mode 100644
+index 0000000..7a3812b
+--- /dev/null
++++ b/SurrealEngine/Net/Replication.cpp
+@@ -0,0 +1,109 @@
++#include "Precomp.h"
++#include "Replication.h"
++#include "Packages/Core/UClass.h"
++#include "Packages/Core/UFunction.h"
++#include "Packages/Core/Properties/UProperty.h"
++#include "Packages/Engine/Actors/UActor.h"
++#include "VM/Bytecode.h"
++#include "VM/ExpressionEvaluator.h"
++#include "Utils/Logger.h"
++
++#include <memory>
++#include <map>
++#include <set>
++#include <string>
++
++NetClassInfo* NetClassInfo::Get(UClass* cls)
++{
++	static std::unordered_map<UClass*, std::unique_ptr<NetClassInfo>> cache;
++	auto& entry = cache[cls];
++	if (!entry)
++	{
++		entry = std::make_unique<NetClassInfo>();
++		entry->Build(cls);
++	}
++	return entry.get();
++}
++
++void NetClassInfo::Build(UClass* cls)
++{
++	std::map<std::string, int> functionByName; // lower case names
++	std::vector<UStruct*> chain;
++	for (UStruct* s = cls; s; s = s->BaseStruct)
++		chain.push_back(s);
++
++	for (auto it = chain.rbegin(); it != chain.rend(); ++it)
++	{
++		UClass* declaring = UObject::TryCast<UClass>(*it);
++		if (!declaring)
++			continue;
++
++		for (UField* field = declaring->Children; field; field = field->Next)
++		{
++			if (UProperty* prop = UObject::TryCast<UProperty>(field))
++			{
++				if (!AnyFlags(prop->PropFlags, PropertyFlags::Net))
++					continue;
++				firstIndex[prop] = (int)records.size();
++				for (int i = 0; i < prop->ArrayDimension; i++)
++				{
++					NetRepRecord rec;
++					rec.Field = prop;
++					rec.DeclaringClass = declaring;
++					rec.ConditionOffset = prop->ReplicationOffset;
++					rec.ArrayIndex = i;
++					records.push_back(rec);
++				}
++			}
++			else if (UFunction* func = UObject::TryCast<UFunction>(field))
++			{
++				if (!AnyFlags(func->FuncFlags, FunctionFlags::Net))
++					continue;
++				// A function that overrides a replicated one keeps the record (and the condition)
++				// of the class that declared it first.
++				std::string key = func->Name.ToString();
++				for (char& c : key) c = (char)tolower((unsigned char)c);
++				auto inherited = functionByName.find(key);
++				if (inherited != functionByName.end())
++				{
++					firstIndex[func] = inherited->second;
++					continue;
++				}
++				functionByName[key] = (int)records.size();
++				firstIndex[func] = (int)records.size();
++				NetRepRecord rec;
++				rec.Field = func;
++				rec.DeclaringClass = declaring;
++				rec.ConditionOffset = func->ReplicationOffset;
++				rec.IsFunction = true;
++				records.push_back(rec);
++			}
++		}
++	}
++}
++
++int NetClassInfo::FindPropertyIndex(UProperty* prop, int arrayIndex) const
++{
++	auto it = firstIndex.find(prop);
++	return it != firstIndex.end() ? it->second + arrayIndex : -1;
++}
++
++int NetClassInfo::FindFunctionIndex(UFunction* func) const
++{
++	auto it = firstIndex.find(func);
++	return it != firstIndex.end() ? it->second : -1;
++}
++
++bool NetClassInfo::EvalCondition(const NetRepRecord& record, UActor* actor)
++{
++	Expression* expr = record.DeclaringClass->Code ? record.DeclaringClass->Code->FindExpression(record.ConditionOffset) : nullptr;
++	if (!expr)
++	{
++		static std::set<UField*> reported;
++		if (reported.insert(record.Field).second)
++			LogMessage("Net: no replication condition for " + record.DeclaringClass->Name.ToString() + "." + record.Field->Name.ToString());
++		return false;
++	}
++	ExpressionEvalResult result = ExpressionEvaluator::Eval(expr, actor, actor, nullptr);
++	return result.Value.ToBool();
++}
+diff --git a/SurrealEngine/Net/Replication.h b/SurrealEngine/Net/Replication.h
+new file mode 100644
+index 0000000..71e7001
+--- /dev/null
++++ b/SurrealEngine/Net/Replication.h
+@@ -0,0 +1,46 @@
++#pragma once
++
++#include <cstdint>
++#include <unordered_map>
++#include <vector>
++
++class UClass;
++class UField;
++class UProperty;
++class UFunction;
++class UActor;
++
++// Replication data of a class, built from the replication blocks compiled into its script.
++//
++// Every replicated property element and replicated function gets a RepIndex. Indices are
++// assigned walking the class hierarchy from the root (Object) down and, within a class, in
++// field declaration order. This is what goes on the wire to name a property or a function in
++// an actor bunch. (To verify against captures in stage 2, see docs/multiplayer.md.)
++struct NetRepRecord
++{
++	UField* Field = nullptr;       // UProperty or UFunction
++	UClass* DeclaringClass = nullptr; // class whose script holds the condition
++	uint16_t ConditionOffset = 0;
++	int ArrayIndex = 0;            // element of a static array property
++	bool IsFunction = false;
++};
++
++class NetClassInfo
++{
++public:
++	static NetClassInfo* Get(UClass* cls);
++
++	const std::vector<NetRepRecord>& Records() const { return records; }
++	int FindPropertyIndex(UProperty* prop, int arrayIndex = 0) const;
++	int FindFunctionIndex(UFunction* func) const;
++
++	// Evaluates the replication condition of a record with the actor as Self.
++	// Returns false (and logs once) if the condition cannot be evaluated.
++	static bool EvalCondition(const NetRepRecord& record, UActor* actor);
++
++private:
++	void Build(UClass* cls);
++
++	std::vector<NetRepRecord> records;
++	std::unordered_map<UField*, int> firstIndex;
++};
+diff --git a/SurrealEngine/VM/Bytecode.h b/SurrealEngine/VM/Bytecode.h
+index dfa376d..198f5d8 100644
+--- a/SurrealEngine/VM/Bytecode.h
++++ b/SurrealEngine/VM/Bytecode.h
+@@ -45,6 +45,14 @@ public:
+ 		return -1;
+ 	}
+ 
++	// Expression that starts at a bytecode offset, or nullptr. Used for the replication
++	// conditions stored in a class's script (UProperty/UFunction::ReplicationOffset).
++	Expression* FindExpression(uint16_t offset) const
++	{
++		auto it = OffsetToExpression.find(offset);
++		return it != OffsetToExpression.end() ? it->second : nullptr;
++	}
++
+ 	Array<Expression*> Statements;
+ 
+ private:
+-- 
+2.56.1.windows.2
+

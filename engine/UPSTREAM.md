@@ -34,8 +34,9 @@ They apply on top of the base commit with `git am`.
 | 0012 | Android: survive pause/resume by recreating the Vulkan surface |
 | 0013 | Android: CPU texture decode fallback (BC1/2/3, RGB8) and whole UI scale factors |
 | 0014 | Engine: free destroyed actors, skip Deus Ex blend frames for other games, save ini files while playing, ini array fixes |
+| 0015 | Network stage 1: UDP socket, UE1 packet framing and replication tables (new `Net/` folder, debug log behind `SURREAL_NETDEBUG`) |
 
 Most changes are under `#ifdef __ANDROID__` or in Android-only files, so desktop builds behave
 as upstream.
-Patch 0014 is the exception: the actor cleanup, the mesh change and the ini fixes apply to every
+Patches 0014 and 0015 are the exception. 0015 adds the `Net/` code, used by nothing yet but a debug log. In 0014, the actor cleanup, the mesh change and the ini fixes apply to every
 platform.
