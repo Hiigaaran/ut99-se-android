@@ -47,6 +47,22 @@ void NetClientConnection::Close()
 	PackageMapSize = 0;
 }
 
+void NetClientConnection::Disconnect()
+{
+	if (state != State::Closed && state != State::Failed && socket.IsOpen())
+	{
+		NetBunch bunch;
+		bunch.bControl = true;
+		bunch.bClose = true;
+		bunch.bReliable = true;
+		bunch.ChIndex = 0;
+		bunch.ChType = ChType_Control;
+		QueueReliable(std::move(bunch));
+		SendPacket(now);
+	}
+	Close();
+}
+
 void NetClientConnection::Join()
 {
 	if (state == State::Welcomed)
@@ -134,9 +150,9 @@ void NetClientConnection::QueueReliable(NetBunch bunch)
 	sendQueue.push_back(std::move(bunch));
 }
 
-void NetClientConnection::Tick(double time)
+void NetClientConnection::Tick()
 {
-	now = time;
+	now = std::chrono::duration<double>(std::chrono::steady_clock::now() - clockStart).count();
 	if (state == State::Closed || state == State::Failed)
 		return;
 

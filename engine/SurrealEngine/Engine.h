@@ -100,8 +100,14 @@ public:
 	bool GetNetPackages(std::string& error);
 	void ShowProgressMessage(const std::string& title, const std::string& text);
 	std::string netFailure;
+	std::string netDropped; // the connection broke during the game: go back to the menu
+	UnrealURL netJoinURL;   // the server address and options of the current network game
+	void JoinServer(UnrealURL url);
+	void LeaveNetGame();
+	void ShowNetScreen(const std::vector<std::string>& lines);
+	void ShowDownloadProgress(const std::string& fileName, uint64_t received, uint64_t size);
+	std::chrono::steady_clock::time_point netScreenTime;
 	bool DownloadNetPackage(const std::string& fileName, const std::string& guid, int size, std::vector<uint8_t>& data, std::string& error);
-	std::chrono::steady_clock::time_point netConnectStart;
 	int NetPackageCounts(Package* package, int generation, uint32_t& objects, uint32_t& names);
 	void StartNetClient();
 	void UpdateNetClientView();

@@ -726,6 +726,8 @@ set(SURREALCOMMON_SOURCES
 	SurrealEngine/Net/HttpGet.cpp
 	SurrealEngine/Net/HttpGet.h
 	SurrealEngine/Net/NetSocket.cpp
+	SurrealEngine/Net/UzFile.cpp
+	SurrealEngine/Net/UzFile.h
 	SurrealEngine/Net/NetSocket.h
 	SurrealEngine/Net/Replication.cpp
 	SurrealEngine/Net/Replication.h

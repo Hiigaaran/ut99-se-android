@@ -4,6 +4,7 @@
 #include <cstring>
 #include <cstdlib>
 #include <cctype>
+#include <algorithm>
 
 #ifdef _WIN32
 #include <WinSock2.h>
@@ -53,7 +54,7 @@ namespace
 		return !hostPort.empty();
 	}
 
-	bool Request(const std::string& url, int timeoutSeconds, int& status, std::string& headers, std::vector<uint8_t>& body, std::string& error)
+	bool Request(const std::string& url, int timeoutSeconds, int& status, std::string& headers, std::vector<uint8_t>& body, std::string& error, std::atomic<uint64_t>* received)
 	{
 		std::string hostPort, path;
 		if (!SplitUrl(url, hostPort, path))
@@ -124,6 +125,8 @@ namespace
 				return false;
 			}
 			response.insert(response.end(), buffer, buffer + n);
+			if (received)
+				*received = response.size();
 		}
 		CloseNative(s);
 
@@ -170,14 +173,14 @@ namespace
 	}
 }
 
-bool HttpGet(const std::string& url, std::vector<uint8_t>& body, std::string& error, int timeoutSeconds)
+bool HttpGet(const std::string& url, std::vector<uint8_t>& body, std::string& error, int timeoutSeconds, std::atomic<uint64_t>* received)
 {
 	std::string current = url;
 	for (int redirect = 0; redirect < 4; redirect++)
 	{
 		int status = 0;
 		std::string headers;
-		if (!Request(current, timeoutSeconds, status, headers, body, error))
+		if (!Request(current, timeoutSeconds, status, headers, body, error, received))
 			return false;
 		if (status == 200)
 			return true;

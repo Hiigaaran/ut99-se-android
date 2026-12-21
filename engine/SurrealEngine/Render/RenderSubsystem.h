@@ -23,6 +23,8 @@ public:
 	void DrawVideoFrame(TextureInfo* frame, TextureInfo* background);
 
 	void DrawGame(float levelTimeElapsed);
+	// A black screen with centered lines of text (network connection and download progress).
+	void DrawMessageScreen(const std::vector<std::string>& lines);
 	void OnMapLoaded();
 
 	void DrawActor(UActor* actor, bool WireFrame, bool ClearZ);

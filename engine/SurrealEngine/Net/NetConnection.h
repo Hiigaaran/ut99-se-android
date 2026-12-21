@@ -8,6 +8,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include <chrono>
 
 // Client side connection to an Unreal Engine 1 server (UT 436 protocol, see docs/multiplayer.md).
 // Owns the UDP socket, numbers and acknowledges packets, resends reliable bunches that were
@@ -47,7 +48,11 @@ public:
 	void Close();
 
 	// Receives what arrived, handles it and sends what is due. Call it every frame.
-	void Tick(double now);
+	// The connection keeps its own clock, so blocking waits elsewhere don't confuse its timers.
+	void Tick();
+
+	// Tells the server we leave (closes the control channel) and closes the socket.
+	void Disconnect();
 
 	void Join();
 	// HAVE lines sent just before JOIN.
@@ -59,6 +64,7 @@ public:
 	enum class DownloadState { None, Running, Done, Failed };
 	DownloadState GetDownloadState() const { return downloadState; }
 	const std::vector<uint8_t>& GetDownload() const { return download; }
+	size_t GetDownloadedBytes() const { return download.size(); }
 
 	// Queues a bunch of data for an actor channel the server opened.
 	void SendActorBunch(uint32_t channel, const BitWriter& data, bool reliable);
@@ -129,6 +135,7 @@ private:
 	std::vector<PackageUse> uses;
 	std::vector<DownloadManager> downloadManagers;
 	std::vector<std::string> haveMessages;
+	std::chrono::steady_clock::time_point clockStart = std::chrono::steady_clock::now();
 	uint32_t downloadChannel = 0;
 	DownloadState downloadState = DownloadState::None;
 	std::vector<uint8_t> download;

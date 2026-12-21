@@ -45,6 +45,7 @@
 #include <thread>
 #include <atomic>
 #include "Net/HttpGet.h"
+#include "Net/UzFile.h"
 #include "Packages/Engine/Subsystems/UGameEngine.h"
 #include "Packages/Engine/Subsystems/USurrealRenderDevice.h"
 #include "Packages/Engine/Subsystems/USurrealAudioDevice.h"
@@ -172,24 +173,16 @@ void Engine::Run()
 		GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap")) :
 		UnrealURL(GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap")), LaunchInfo.url);
 
-	// A server address instead of a map name joins a network game (work in progress, see docs/multiplayer.md).
-	bool joinedServer = false;
+	// A server address instead of a map name joins a network game (see docs/multiplayer.md).
 	if (IsServerAddress(startURL.Map))
 	{
-		joinedServer = ConnectToServer(startURL);
-		if (!joinedServer)
-			startURL = GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap"));
+		JoinServer(startURL);
 	}
-
-	NetClientMode = joinedServer;
-	LoadMap(startURL);
-
-	if (joinedServer)
-		StartNetClient();
 	else
+	{
+		LoadMap(startURL);
 		LoginPlayer();
-	if (!netFailure.empty())
-		ShowProgressMessage("Connection failed", netFailure);
+	}
 
 	auto objprop = GC::Alloc<UObjectProperty>(NameString(), nullptr, ObjectFlags::NoFlags);
 	auto vecprop = GC::Alloc<UStructProperty>(NameString(), nullptr, ObjectFlags::NoFlags);
@@ -219,11 +212,11 @@ void Engine::Run()
 
 		if (netConnection)
 		{
-			netConnection->Tick(TotalTime);
+			netConnection->Tick();
 			if (netConnection->GetState() == NetClientConnection::State::Failed)
 			{
 				LogMessage("Net: disconnected: " + netConnection->GetError());
-				ShowProgressMessage("Disconnected", netConnection->GetError());
+				netDropped = netConnection->GetError();
 				netConnection.reset();
 			}
 			else
@@ -355,6 +348,30 @@ void Engine::Run()
 					LoginPlayer();
 				}
 			}
+		}
+
+		// Network games: a relative travel keeps the server (the server changes map and sends
+		// ClientTravel), a server address joins that server, anything else leaves the game.
+		if (!ClientTravelInfo.URL.Map.empty() && (IsServerAddress(ClientTravelInfo.URL.Map) || (NetClientMode && ClientTravelInfo.TravelType == ETravelType::TRAVEL_Relative)))
+		{
+			UnrealURL url = netJoinURL;
+			if (IsServerAddress(ClientTravelInfo.URL.Map))
+				url = ClientTravelInfo.URL;
+			ClientTravelInfo.URL.Clear();
+			LogMessage("Net: travel to " + url.Map);
+			JoinServer(url);
+		}
+		else if (!netDropped.empty())
+		{
+			std::string reason = netDropped;
+			LeaveNetGame();
+			LoadMap(GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap")));
+			LoginPlayer();
+			ShowProgressMessage("Disconnected", reason);
+		}
+		else if (NetClientMode && (!ClientTravelInfo.URL.Map.empty() || ClientTravelInfo.TravelToEntryLevel))
+		{
+			LeaveNetGame();
 		}
 
 		if (ClientTravelInfo.URL.HasOption("restart"))
@@ -689,8 +706,8 @@ void Engine::ClientTravel(const std::string& newURL, ETravelType travelType, boo
 	else if (travelType == ETravelType::TRAVEL_Relative)
 	{
 		ClientTravelInfo.URL = UnrealURL(ClientTravelInfo.URL, url);
-		// Add difficulty if it isn't there
-		if (ClientTravelInfo.URL.GetOption("Difficulty").empty())
+		// Add difficulty if it isn't there (a network client has no GameInfo)
+		if (GameInfo && ClientTravelInfo.URL.GetOption("Difficulty").empty())
 		{
 			ClientTravelInfo.URL.AddOrReplaceOption("Difficulty=" + std::to_string(GameInfo->Difficulty()));
 		}
@@ -1149,9 +1166,42 @@ void Engine::ShowProgressMessage(const std::string& title, const std::string& te
 	}
 }
 
+// Joins the server url.Map names and loads its map. If that fails, loads the default map and
+// shows why.
+void Engine::JoinServer(UnrealURL url)
+{
+	LeaveNetGame();
+	bool joined = ConnectToServer(url);
+	if (!joined)
+		url = GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap"));
+	NetClientMode = joined;
+	LoadMap(url);
+	if (joined)
+	{
+		StartNetClient();
+	}
+	else
+	{
+		LoginPlayer();
+		ShowProgressMessage("Connection failed", netFailure);
+	}
+}
+
+void Engine::LeaveNetGame()
+{
+	if (netConnection)
+		netConnection->Disconnect();
+	netConnection.reset();
+	netWorld.reset();
+	netPackageMap.clear();
+	netDropped.clear();
+	NetClientMode = false;
+}
+
 bool Engine::ConnectToServer(UnrealURL& url)
 {
 	netFailure.clear();
+	netJoinURL = url;
 	std::string address = url.Map;
 	if (address.rfind("unreal://", 0) == 0)
 		address = address.substr(9);
@@ -1193,11 +1243,11 @@ bool Engine::ConnectToServer(UnrealURL& url)
 
 	// The map name comes with WELCOME; wait for it here (up to 15 seconds).
 	auto start = std::chrono::steady_clock::now();
-	netConnectStart = start;
 	while (true)
 	{
 		double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-		netConnection->Tick(elapsed);
+		netConnection->Tick();
+		ShowNetScreen({ "Connecting to " + address });
 		auto state = netConnection->GetState();
 		if (state == NetClientConnection::State::Welcomed)
 			break;
@@ -1325,10 +1375,35 @@ static std::string UpperCase(std::string text)
 // <GUID>.uxx with an entry in Cache/cache.ini, like the original client.
 // Gets the file of a package from the server: from its HTTP redirect when it offers one
 // (uncompressed only), else over a file channel. Keeps the connection ticking meanwhile.
+void Engine::ShowNetScreen(const std::vector<std::string>& lines)
+{
+	auto now = std::chrono::steady_clock::now();
+	if (now - netScreenTime < std::chrono::milliseconds(100))
+		return;
+	netScreenTime = now;
+	try
+	{
+		viewport->SetViewportRect(0, 0, window->GetPixelWidth(), window->GetPixelHeight());
+		render->DrawMessageScreen(lines);
+	}
+	catch (const std::exception& e)
+	{
+		LogMessage(std::string("Net: could not draw the status screen: ") + e.what());
+	}
+}
+
+void Engine::ShowDownloadProgress(const std::string& fileName, uint64_t received, uint64_t size)
+{
+	std::string progress = std::to_string(received / 1024) + " KB";
+	if (size > 0)
+		progress = std::to_string(std::min<uint64_t>(100, received * 100 / size)) + "%  (" + progress + " of " + std::to_string(size / 1024) + " KB)";
+	ShowNetScreen({ "Connecting to " + netJoinURL.Map, "Downloading " + fileName, progress });
+}
+
 bool Engine::DownloadNetPackage(const std::string& fileName, const std::string& guid, int size, std::vector<uint8_t>& data, std::string& error)
 {
 	auto tick = [&]() {
-		netConnection->Tick(std::chrono::duration<double>(std::chrono::steady_clock::now() - netConnectStart).count());
+		netConnection->Tick();
 		return netConnection->GetState() != NetClientConnection::State::Failed;
 	};
 
@@ -1341,20 +1416,26 @@ bool Engine::DownloadNetPackage(const std::string& fileName, const std::string& 
 			channelAllowed = true;
 			continue;
 		}
-		if (manager.Class != "IpDrv.HTTPDownload" || manager.Compression || manager.Params.empty())
+		if (manager.Class != "IpDrv.HTTPDownload" || manager.Params.empty())
 			continue;
 
+		// With compression the redirect holds <file>.uz (see Net/UzFile.h).
 		std::string url = manager.Params;
 		if (url.back() != '/')
 			url += "/";
 		url += fileName;
+		if (manager.Compression)
+			url += ".uz";
 		LogMessage("Net: downloading " + url);
 		std::string httpError;
 		std::atomic<bool> finished = false;
+		std::atomic<uint64_t> received = 0;
 		bool ok = false;
-		std::thread worker([&]() { ok = HttpGet(url, data, httpError, 30); finished = true; });
+		std::vector<uint8_t> body;
+		std::thread worker([&]() { ok = HttpGet(url, body, httpError, 30, &received); finished = true; });
 		while (!finished)
 		{
+			ShowDownloadProgress(fileName, received, manager.Compression ? 0 : size);
 			if (!tick())
 				break;
 			std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1364,6 +1445,15 @@ bool Engine::DownloadNetPackage(const std::string& fileName, const std::string& 
 		{
 			error = "lost the connection while downloading " + fileName;
 			return false;
+		}
+		if (ok && manager.Compression)
+		{
+			std::string storedName;
+			ok = DecompressUz(body, data, storedName, httpError);
+		}
+		else if (ok)
+		{
+			data = std::move(body);
 		}
 		if (ok)
 			return true;
@@ -1383,6 +1473,7 @@ bool Engine::DownloadNetPackage(const std::string& fileName, const std::string& 
 	while (netConnection->GetDownloadState() == NetClientConnection::DownloadState::Running)
 	{
 		double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+		ShowDownloadProgress(fileName, netConnection->GetDownloadedBytes(), size);
 		if (!tick() || elapsed > limit)
 		{
 			error = "download of " + fileName + " failed";

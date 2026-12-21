@@ -12,6 +12,8 @@
 #include "Packages/Engine/Resources/Level/UPolys.h"
 #include "VM/ScriptCall.h"
 #include "Engine.h"
+#include "Packages/Engine/UCanvas.h"
+#include "Packages/Engine/Resources/UFont.h"
 
 RenderSubsystem::RenderSubsystem(RenderDevice* renderdevice) : Device(renderdevice)
 {
@@ -54,6 +56,35 @@ void RenderSubsystem::DrawGame(float levelTimeElapsed)
 	}
 
 	PostRender();
+
+	Device->Unlock(true);
+}
+
+void RenderSubsystem::DrawMessageScreen(const std::vector<std::string>& lines)
+{
+	Device->Brightness = engine->client->Brightness;
+	Device->Lock(vec4(0.5f, 0.5f, 0.5f, 1.0f), vec4(0.0f, 0.0f, 0.0f, 1.0f), vec4(0.0f), nullptr, nullptr);
+	ResetCanvas();
+	Device->SetSceneNode(&Canvas.Frame);
+
+	UFont* font = engine->canvas ? engine->canvas->BigFont() : nullptr;
+	if (!font && engine->canvas)
+		font = engine->canvas->MedFont();
+	if (font)
+	{
+		float sizeX = engine->viewport->ViewportWidth() / (float)Canvas.uiscale;
+		float sizeY = engine->viewport->ViewportHeight() / (float)Canvas.uiscale;
+		float lineHeight = GetTextSize(font, "X").y + 4.0f;
+		float curY = (sizeY - lineHeight * lines.size()) * 0.5f;
+		for (const std::string& text : lines)
+		{
+			float curX = (sizeX - GetTextSize(font, text).x) * 0.5f;
+			float curXL = 0.0f;
+			float curYL = 0.0f;
+			DrawText(font, vec4(1.0f), 0.0f, 0.0f, curX, curY, curXL, curYL, false, text, PF_NoSmooth | PF_Masked, false);
+			curY += lineHeight;
+		}
+	}
 
 	Device->Unlock(true);
 }
