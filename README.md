@@ -116,7 +116,7 @@ El workflow crea el release y adjunta `ut99se-0.3.1.apk`.
 |---|---|
 | `app/` | App Android: launcher, importador, actividad del juego (SDLActivity) y controles táctiles |
 | `engine/` | SurrealEngine modificado para Android. [`engine/UPSTREAM.md`](engine/UPSTREAM.md) lista el commit base y los cambios |
-| `third_party/SDL3/` | SDL 3.4.22, sin modificar |
+| `third_party/SDL3/` | SDL 3.4.22 sin modificar (sin su `android-project`: la app trae su propia copia de las clases Java de SDL) |
 | `patches/engine/` | Los cambios al motor como parches `git format-patch` sobre upstream |
 | `docs/images/` | Capturas |
 | `keystore/` | Llave de firma de desarrollo |
