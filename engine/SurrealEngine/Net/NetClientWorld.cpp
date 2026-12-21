@@ -88,7 +88,12 @@ UObject* NetClientWorld::ReadObject(BitReader& reader)
 		uint32_t channel = reader.ReadInt(NetProtocol::MaxChannels);
 		auto it = channels.find(channel);
 		if (it == channels.end() || !it->second.Actor || it->second.Actor->bDeleteMe())
+		{
+			// The bunch that opens the channel can come after the one that refers to it.
+			if (channel != 0 && (it == channels.end() || (!it->second.Actor && !it->second.Broken)))
+				unresolvedChannel = channel;
 			return nullptr;
+		}
 		return it->second.Actor;
 	}
 	return ResolveObject(reader.ReadInt(objectCount));
@@ -230,6 +235,8 @@ bool NetClientWorld::ReadProperty(UActor* actor, NetClassInfo* info, BitReader& 
 		error = "index " + std::to_string(index) + " out of range";
 		return false;
 	}
+	if (getenv("SURREAL_NETDEBUG") && strstr(getenv("SURREAL_NETDEBUG"), "props") && actor)
+		LogMessage("Net: prop " + actor->Name.ToString() + "." + records[index].Field->Name.ToString());
 
 	const NetRepRecord& record = records[index];
 	if (record.IsFunction)
@@ -261,11 +268,31 @@ bool NetClientWorld::ReadProperty(UActor* actor, NetClassInfo* info, BitReader& 
 	}
 
 	void* data = static_cast<uint8_t*>(actor->PropertyData.Data) + prop->DataOffset.DataOffset + element * prop->ElementPitch();
+	unresolvedChannel = 0;
 	if (!ReadValue(prop, data, reader, error))
 	{
 		error = prop->Name.ToString() + ": " + error;
 		return false;
 	}
+
+	// A newer value replaces an older pending one for the same property.
+	for (auto it = pendingReferences.begin(); it != pendingReferences.end();)
+	{
+		if (it->second.Actor == actor && it->second.Prop == prop && it->second.Element == element)
+			it = pendingReferences.erase(it);
+		else
+			++it;
+	}
+	if (unresolvedChannel != 0 && UObject::TryCast<UObjectProperty>(prop))
+		pendingReferences.insert({ unresolvedChannel, { actor, prop, element } });
+	if (getenv("SURREAL_NETDEBUG") && strstr(getenv("SURREAL_NETDEBUG"), "refs") && UObject::TryCast<UObjectProperty>(prop))
+	{
+		UObject* value = *static_cast<UObject**>(data);
+		LogMessage("Net: ref " + actor->Name.ToString() + "." + prop->Name.ToString() + " = " + (value ? value->Name.ToString() : std::string("None")) +
+			(unresolvedChannel ? " (waiting for channel " + std::to_string(unresolvedChannel) + ")" : ""));
+	}
+	unresolvedChannel = 0;
+
 	AfterPropertyChange(actor, prop);
 	return true;
 }
@@ -393,6 +420,7 @@ void NetClientWorld::ChannelOpened(uint32_t channelIndex, uint32_t objectIndex)
 	{
 		channel.Actor = actor; // an actor of the map
 		actorChannels[actor] = channelIndex;
+		ResolvePendingReferences(channelIndex, actor);
 	}
 	else
 	{
@@ -409,6 +437,7 @@ void NetClientWorld::ChannelClosed(uint32_t channelIndex)
 	UActor* actor = it->second.Actor;
 	bool spawned = UObject::TryCast<UClass>(it->second.Object) != nullptr;
 	channels.erase(it);
+	pendingReferences.erase(channelIndex);
 	if (actor)
 		actorChannels.erase(actor);
 	if (actor && spawned && !actor->bDeleteMe())
@@ -465,6 +494,9 @@ void NetClientWorld::ReceiveBunch(uint32_t channelIndex, BitReader& reader)
 			return;
 		}
 	}
+
+	if (pendingReferences.count(channelIndex))
+		ResolvePendingReferences(channelIndex, actor);
 
 	if (!localPawn && actor->Role() == NetRole_AutonomousProxy && UObject::TryCast<UPlayerPawn>(actor))
 	{
@@ -679,4 +711,40 @@ std::string NetClientWorld::SentSummary()
 		text += it.first + "=" + std::to_string(it.second) + " ";
 	sentCounts.clear();
 	return text;
+}
+
+void NetClientWorld::ResolvePendingReferences(uint32_t channel, UActor* target)
+{
+	auto range = pendingReferences.equal_range(channel);
+	std::vector<PendingReference> refs;
+	for (auto it = range.first; it != range.second; ++it)
+		refs.push_back(it->second);
+	pendingReferences.erase(range.first, range.second);
+
+	for (const PendingReference& ref : refs)
+	{
+		if (!ref.Actor || ref.Actor->bDeleteMe() || !target || target->bDeleteMe())
+			continue;
+		auto objProp = static_cast<UObjectProperty*>(ref.Prop);
+		if (objProp->ObjectClass && !target->IsA(objProp->ObjectClass->Name))
+			continue;
+		void* data = static_cast<uint8_t*>(ref.Actor->PropertyData.Data) + ref.Prop->DataOffset.DataOffset + ref.Element * ref.Prop->ElementPitch();
+		*static_cast<UObject**>(data) = target;
+		AfterPropertyChange(ref.Actor, ref.Prop);
+	}
+}
+
+void NetClientWorld::PredictSimulatedPawns(float elapsed)
+{
+	if (elapsed <= 0.0f)
+		return;
+	for (auto& it : channels)
+	{
+		UPawn* pawn = UObject::TryCast<UPawn>(it.second.Actor);
+		if (!pawn || pawn == localPawn || pawn->bDeleteMe() || pawn->Role() != NetRole_SimulatedProxy || pawn->Physics() != PHYS_None)
+			continue;
+		vec3 delta = pawn->Velocity() * elapsed;
+		if (delta.x != 0.0f || delta.y != 0.0f || delta.z != 0.0f)
+			pawn->MoveSmooth(delta);
+	}
 }

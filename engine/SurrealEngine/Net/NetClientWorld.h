@@ -56,6 +56,10 @@ public:
 	// Sends a call of a replicated function to the server when its replication condition says it
 	// runs there (ServerMove and friends, called by the game's own script). False: run it here.
 	std::string SentSummary();
+
+	// Moves the pawns that only simulate here by their replicated velocity between updates:
+	// the server does not send Physics for them.
+	void PredictSimulatedPawns(float elapsed);
 	bool TrySendFunction(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args);
 
 	// Set by the engine: queues a bunch for an actor channel.
@@ -86,6 +90,12 @@ private:
 	std::map<uint32_t, Channel> channels;
 	std::unordered_map<UActor*, uint32_t> actorChannels;
 	std::map<std::string, int> sentCounts;
+
+	// A reference to an actor whose channel is not open yet: filled in when it opens.
+	struct PendingReference { UActor* Actor; UProperty* Prop; int Element; };
+	std::multimap<uint32_t, PendingReference> pendingReferences;
+	uint32_t unresolvedChannel = 0; // set by ReadObject
+	void ResolvePendingReferences(uint32_t channel, UActor* target);
 	std::map<std::pair<UClass*, UFunction*>, int> functionRecords; // -1: not replicated
 	UActor* localPawn = nullptr;
 	std::set<std::string> reported;

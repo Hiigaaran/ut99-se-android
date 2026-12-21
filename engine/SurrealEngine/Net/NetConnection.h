@@ -75,6 +75,8 @@ private:
 	struct ChannelState
 	{
 		uint32_t Type = 0;
+		bool Open = false;
+		// The reliable sequences go on counting when a channel index is closed and opened again.
 		uint32_t OutSequence = 0;
 		uint32_t InSequence = 0; // last reliable sequence delivered
 		std::map<uint32_t, std::pair<NetIncomingBunch, std::vector<uint8_t>>> Waiting; // out of order reliable bunches

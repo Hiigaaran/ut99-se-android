@@ -58,7 +58,7 @@ public:
 	static ExpressionValue Call(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args);
 
 	// Network client: returns true when the call was sent to the server instead (a replicated
-	// function whose condition says it runs on the other side).
+	// function whose condition says it runs on the other side) or must not run here.
 	static bool (*RemoteCall)(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args);
 	static std::string GetCallstack();
 	static std::string GetDisassembly(Expression* statement);

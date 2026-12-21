@@ -67,6 +67,7 @@
 #include "GameWindow.h"
 #include "RenderDevice/RenderDevice.h"
 #include "VM/Frame.h"
+#include "Packages/Engine/Actors/Inventory/UWeapon.h"
 #include "VM/ScriptCall.h"
 #include "Video/VideoPlayer.h"
 #include "Utils/Convert.h"
@@ -223,6 +224,8 @@ void Engine::Run()
 			else
 			{
 				UpdateNetClientView();
+				if (netWorld)
+					netWorld->PredictSimulatedPawns(levelElapsed);
 			}
 		}
 
@@ -1262,7 +1265,15 @@ void Engine::StartNetClient()
 			netConnection->SendActorBunch(channel, data, reliable);
 	};
 	Frame::RemoteCall = [](UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args) {
-		return engine->netWorld && engine->netWorld->TrySendFunction(func, instance, args);
+		if (!engine->netWorld)
+			return false;
+		if (engine->netWorld->TrySendFunction(func, instance, args))
+			return true;
+		// An actor that only simulates here runs simulated script functions only; natives always run.
+		if (AnyFlags(func->FuncFlags, FunctionFlags::Simulated) || AnyFlags(func->FuncFlags, FunctionFlags::Native))
+			return false;
+		UActor* actor = UObject::TryCast<UActor>(instance);
+		return actor && actor->Role() < ROLE_AutonomousProxy;
 	};
 
 	// Until the server sends our pawn, look at the map from a spectator at a player start.
@@ -1323,11 +1334,35 @@ void Engine::UpdateNetClientView()
 			float d = length(other->Location() - pawn->Location());
 			if (d < best) { best = d; nearest = other; }
 		}
+		if (nearest && strstr(netDebugValue, "track"))
+		{
+			const vec3& l = nearest->Location();
+			const vec3& v = nearest->Velocity();
+			LogMessage("Net: track " + nearest->Name.ToString() + " t " + std::to_string(TotalTime) + " at " + std::to_string((int)l.x) + "," + std::to_string((int)l.y) + "," + std::to_string((int)l.z) +
+				" vel " + std::to_string((int)v.x) + "," + std::to_string((int)v.y) + "," + std::to_string((int)v.z) + " phys " + std::to_string((int)nearest->Physics()));
+		}
 		if (nearest)
 		{
 			vec3 dir = nearest->Location() - pawn->Location();
 			pawn->ViewRotation().Yaw = (int)(std::atan2(dir.y, dir.x) * 32768.0f / 3.14159265f) & 0xffff;
 			pawn->ViewRotation().Pitch = 0;
+		}
+	}
+
+	if (pawn && netDebugValue && strstr(netDebugValue, "anim"))
+	{
+		static std::string lastAnim;
+		for (UActor* a : Level->Actors)
+		{
+			UWeapon* w = UObject::TryCast<UWeapon>(a);
+			if (!w || w->Owner() != pawn)
+				continue;
+			std::string text = w->Name.ToString() + " " + w->GetStateName().ToString() + " " + w->AnimSequence().ToString() + " rate " + std::to_string(w->AnimRate()) + (pawn->Weapon() == w ? " (current)" : "");
+			if (pawn->Weapon() == w && text != lastAnim)
+			{
+				lastAnim = text;
+				LogMessage("Net: anim " + text + " frame " + std::to_string(w->AnimFrame()) + " at " + std::to_string(TotalTime));
+			}
 		}
 	}
 
@@ -1340,6 +1375,10 @@ void Engine::UpdateNetClientView()
 			const vec3& l = pawn->Location();
 			LogMessage("Net: pawn state " + pawn->GetStateName().ToString() + " at " + std::to_string((int)l.x) + "," + std::to_string((int)l.y) + "," + std::to_string((int)l.z) +
 				" yaw " + std::to_string(pawn->Rotation().Yaw) + " physics " + std::to_string((int)pawn->Physics()) + ", sent " + netWorld->SentSummary());
+			UWeapon* w = pawn->Weapon();
+			LogMessage("Net:   weapon " + (w ? w->Name.ToString() + " state " + w->GetStateName().ToString() + " owner " + (w->Owner() ? w->Owner()->Name.ToString() : std::string("None")) +
+				" deleted " + std::to_string((int)w->bDeleteMe()) + " mesh " + (w->Mesh() ? w->Mesh()->Name.ToString() : std::string("None")) + " hidden " + std::to_string((int)w->bHidden()) + " anim " + w->AnimSequence().ToString() + " rate " + std::to_string(w->AnimRate()) + " frame " + std::to_string(w->AnimFrame()) + " last " + std::to_string(w->AnimLast()) : std::string("None")) +
+				", inventory " + (pawn->Inventory() ? pawn->Inventory()->Name.ToString() : std::string("None")));
 			for (UActor* a : Level->Actors)
 			{
 				UPawn* other = UObject::TryCast<UPawn>(a);

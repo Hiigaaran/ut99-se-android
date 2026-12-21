@@ -73,7 +73,10 @@ void NetClientConnection::SendControl(const std::vector<std::string>& messages, 
 	for (const std::string& msg : messages)
 		bunch.Data.WriteString(msg);
 	if (open)
+	{
 		channels[0].Type = ChType_Control;
+		channels[0].Open = true;
+	}
 	QueueReliable(std::move(bunch));
 }
 
@@ -204,12 +207,12 @@ void NetClientConnection::HandleDatagram(const uint8_t* data, size_t size, doubl
 void NetClientConnection::HandleBunch(NetIncomingBunch& bunch)
 {
 	auto found = channels.find(bunch.ChIndex);
-	if (found == channels.end())
+	if (found == channels.end() || !found->second.Open)
 	{
 		if (!bunch.bOpen && !bunch.bReliable)
-			return; // unreliable data for a channel we never saw opened
-		found = channels.emplace(bunch.ChIndex, ChannelState()).first;
-		found->second.Type = bunch.ChType;
+			return; // unreliable data for a channel that is not open
+		if (found == channels.end())
+			found = channels.emplace(bunch.ChIndex, ChannelState()).first;
 	}
 	ChannelState& ch = found->second;
 
@@ -264,8 +267,13 @@ void NetClientConnection::HandleBunch(NetIncomingBunch& bunch)
 
 void NetClientConnection::DeliverBunch(NetIncomingBunch& bunch)
 {
-	auto it = channels.find(bunch.ChIndex);
-	uint32_t type = it != channels.end() ? it->second.Type : bunch.ChType;
+	ChannelState& ch = channels[bunch.ChIndex];
+	if (bunch.bOpen || !ch.Open)
+	{
+		ch.Type = bunch.ChType;
+		ch.Open = true;
+	}
+	uint32_t type = ch.Type;
 
 	if (type == ChType_Control || bunch.ChIndex == 0)
 	{
@@ -296,7 +304,12 @@ void NetClientConnection::DeliverBunch(NetIncomingBunch& bunch)
 		{
 			if (OnActorChannelClosed)
 				OnActorChannelClosed(bunch.ChIndex);
-			channels.erase(bunch.ChIndex);
+			auto closed = channels.find(bunch.ChIndex);
+			if (closed != channels.end())
+			{
+				closed->second.Open = false;
+				closed->second.Type = 0;
+			}
 		}
 	}
 }
