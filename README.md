@@ -24,8 +24,10 @@ Unreal Gold.
 | Teclado en pantalla para el chat y la consola | Intro de UT99 |
 | ![Nuevo juego en Unreal Gold](docs/images/ug-new-game.jpg) | ![Partida de Unreal Gold](docs/images/ug-match.jpg) |
 | Unreal Gold: menú y nuevo juego | Unreal Gold: campaña (Vortex Rikers) |
+| ![DM-Deck16][ con 8 bots](docs/images/ut-deck16.jpg) | ![Practice Session recuerda la última partida](docs/images/ut-practice-saved.jpg) |
+| DM-Deck16][: botmatch de 12 minutos sin crecer la memoria | Practice Session recuerda el tipo de juego y el mapa |
 
-## Qué funciona (v0.3.1)
+## Qué funciona (v0.3.2)
 
 - **Juegos.** Unreal Tournament (paquetes v432 o superior, probado con 436) y Unreal Gold (225–227).
   Se pueden instalar los dos a la vez.
@@ -47,17 +49,41 @@ Unreal Gold.
   - los controles se ocultan si se conecta un gamepad o un mouse.
 - **Teclado en pantalla** para el chat (`say`), la consola de UWindow y los campos de texto de los
   menús.
+- **Memoria estable en partidas largas.** Los actores destruidos (proyectiles, efectos, decals) se
+  liberan cuando ya nadie los referencia, como en UE1. En un botmatch de DM-Deck16][ con 8 bots la
+  memoria nativa pasa de ~760 MB a ~500 MB y deja de crecer (ver abajo).
+- **La configuración se guarda mientras juegas.** Android suele cerrar la app sin un apagado limpio,
+  así que los `.ini` ahora se escriben cada vez que el juego llama a `SaveConfig` (por ejemplo, al
+  empezar una partida desde Practice Session), no solo al salir.
 - **Botón Atrás de Android** = Escape: abre y cierra el menú del juego.
 - **Gamepad** (SDL3): sticks, gatillos y botones mapeados. Todavía sin probar con un control real.
 
 ## Errores conocidos y pendientes
 
-- **Memoria en UT.** La memoria nativa crece unos 6 MB/min durante un botmatch (761 → 824 MB en 10
-  minutos). En Unreal Gold se mantiene estable.
-- **DM-Deck16][** muestra polígonos negros grandes.
-- **Configuración de Practice Session.** No se guarda entre una sesión y otra.
+- **Caras completamente negras.** En DM-Deck16][ (y también en Unreal Gold) algunas caras de vigas,
+  cajas y pasillos se ven negras. No es un problema de texturas ni de formatos: son superficies cuyo
+  lightmap queda en cero con el cálculo de luz de SurrealEngine. Falta compararlo contra el render
+  original de UT para saber si UE1 les da algo de luz ambiente.
+- **Memoria en UT tras estabilizar.** Después de ~8 minutos queda un crecimiento residual de
+  ~0.6 MB/min (cachés de mallas y sonidos que se llenan la primera vez que aparece cada modelo).
 - **BC6H/BC7.** Estas texturas (usadas por algunos packs de alta resolución) no tienen conversión en
   la CPU: se ven blancas en GPUs sin soporte BC.
+
+### Memoria: antes y después (DM-Deck16][, 8 bots, emulador)
+
+| Memoria nativa | v0.3.1 | v0.3.2 |
+|---|---|---|
+| Minuto 1 | 761 MB | 501 MB |
+| Minuto 10 | 824 MB | 525 MB |
+| Minuto 12 | — | 526 MB |
+| Crecimiento al final | ~6.4 MB/min | ~0.6 MB/min |
+
+La memoria venía de dos lados:
+- **Mallas.** Cada modelo animado se expande a todos sus frames por vértice. El motor además calculaba
+  frames de mezcla que solo usa Deus Ex: ~40 MB extra por cada modelo de jugador de UT. Ya no se
+  calculan para los demás juegos.
+- **Actores destruidos.** El recolector de basura del motor está desactivado durante la partida, así
+  que cada proyectil, casquillo o decal quedaba en memoria para siempre (~3 MB/min).
 
 ## Hoja de ruta
 
@@ -99,11 +125,11 @@ submódulos que descargar.
 Para publicar una versión, sube un tag con la versión del `app/build.gradle`:
 
 ```sh
-git tag v0.3.1
-git push origin v0.3.1
+git tag v0.3.2
+git push origin v0.3.2
 ```
 
-El workflow crea el release y adjunta `ut99se-0.3.1.apk`.
+El workflow crea el release y adjunta `ut99se-0.3.2.apk`.
 
 > El APK se firma con `keystore/ut99se-debug.keystore`. Esa llave es pública y sirve **solo para
 > builds de desarrollo**: permite instalar una versión encima de otra, pero cualquiera puede firmar con

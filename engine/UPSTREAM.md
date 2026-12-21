@@ -33,6 +33,9 @@ They apply on top of the base commit with `git am`.
 | 0011 | Android: chat/console text fixes |
 | 0012 | Android: survive pause/resume by recreating the Vulkan surface |
 | 0013 | Android: CPU texture decode fallback (BC1/2/3, RGB8) and whole UI scale factors |
+| 0014 | Engine: free destroyed actors, skip Deus Ex blend frames for other games, save ini files while playing, ini array fixes |
 
 Most changes are under `#ifdef __ANDROID__` or in Android-only files, so desktop builds behave
 as upstream.
+Patch 0014 is the exception: the actor cleanup, the mesh change and the ini fixes apply to every
+platform.

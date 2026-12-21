@@ -1,0 +1,499 @@
+From 626336c62dc6876406086d577737fa0a60d3daf4 Mon Sep 17 00:00:00 2001
+From: Hiigaaran <7771808+Hiigaaran@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 14:03:21 -0300
+Subject: [PATCH] Engine: free destroyed actors, skip Deus Ex blend frames,
+ save ini files while playing
+
+- Meshes: only Deus Ex uses blend animations, so other games no longer precalculate
+  BlendVertices (about 40 MB per UT player model).
+- Destroyed actors were never freed because the GC does not run during play
+  (~3 MB/min in a UT botmatch). Every 5 s, actors destroyed at least 3 s ago are freed
+  once nothing refers to them; live actors forget them like in UE1. They are also taken
+  out of collision, BSP, sound, owner/base and light lists first. Enabled for UT (not 469)
+  and Unreal (not 227), which have no dynamic arrays to scan.
+- SaveConfig now marks the ini files dirty and the main loop writes them, since Android
+  usually kills the process instead of shutting the engine down.
+- IniFile::UpdateFile parsed "Key[0]" with the brackets (stoi exception that ended the game)
+  and blanked keys it did not find; it now looks up the plain key and keeps unknown values.
+- UClass::SaveProperties wrote element 0 for every index of a static array.
+- Android: engine log lines go to logcat; the in-memory log keeps the last 20000 lines.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ SurrealEngine/Engine.cpp                      | 189 ++++++++++++++++++
+ SurrealEngine/Engine.h                        |  16 ++
+ SurrealEngine/GC/GC.cpp                       |  14 ++
+ SurrealEngine/GC/GC.h                         |   4 +
+ SurrealEngine/Native/NObject.cpp              |   2 +
+ SurrealEngine/Package/IniFile.cpp             |  10 +-
+ SurrealEngine/Packages/Core/UClass.cpp        |   3 +-
+ .../Packages/Engine/Actors/UActor.cpp         |   2 +
+ .../Engine/Resources/Mesh/ULodMesh.cpp        |   7 +-
+ .../Packages/Engine/Resources/Mesh/UMesh.cpp  |   7 +-
+ SurrealEngine/Utils/Logger.cpp                |  15 ++
+ 11 files changed, 261 insertions(+), 8 deletions(-)
+
+diff --git a/SurrealEngine/Engine.cpp b/SurrealEngine/Engine.cpp
+index a24ab6c..8435b8b 100644
+--- a/SurrealEngine/Engine.cpp
++++ b/SurrealEngine/Engine.cpp
+@@ -11,6 +11,12 @@
+ #include "Packages/Core/UFunction.h"
+ #include "Packages/Core/USubsystem.h"
+ #include "Packages/Core/Properties/UObjectProperty.h"
++#include "Packages/Core/Properties/UStructProperty.h"
++#include "Packages/Engine/Actors/UDecal.h"
++#include "GC/GC.h"
++#include <unordered_set>
++#include <unordered_map>
++#include <functional>
+ #include "Packages/Core/Properties/UStringProperty.h"
+ #include "Packages/Core/Properties/UFloatProperty.h"
+ #include "Packages/Core/Properties/UIntProperty.h"
+@@ -187,6 +193,21 @@ void Engine::Run()
+ 
+ 		TotalTime += realTimeElapsed;
+ 
++		CollectDestroyedActors(false);
++
++		if (ConfigDirty)
++		{
++			ConfigDirty = false;
++			try
++			{
++				packages->SaveAllIniFiles();
++			}
++			catch (const std::exception& e)
++			{
++				LogMessage(std::string("Could not save the ini files: ") + e.what());
++			}
++		}
++
+ 		if (EntryLevel && EntryLevel != Level)
+ 			EntryLevelInfo->TimeSeconds() += entryLevelElapsed;
+ 		if (Level)
+@@ -694,6 +715,9 @@ void Engine::UnloadMap()
+ 	dxRootWindow = nullptr;
+ 	viewport->Actor() = nullptr;
+ 
++	// The old level's destroyed actors are left alone, like the rest of the unloaded level
++	DestroyedActors.clear();
++
+ 	// GC::Collect();
+ }
+ 
+@@ -2420,3 +2444,168 @@ const char* Engine::keynames[256] =
+ 	/*F8*/ "ExSel", "ErEof", "Play", "Zoom",
+ 	/*FC*/ "NoName", "PA1", "OEMClear", ""
+ };
++
++/////////////////////////////////////////////////////////////////////////////
++
++void Engine::ActorDestroyed(UActor* actor)
++{
++	DestroyedActors.push_back({ actor, TotalTime });
++}
++
++// SurrealEngine does not run its garbage collector during play, so every actor the game spawns
++// (projectiles, effects, decals...) used to stay in memory after it was destroyed: ~3 MB/min in a
++// UT botmatch. This frees destroyed actors the way UE1 cleans them up: references to them from
++// live actors are set to None, and an actor is freed once no other object refers to it.
++//
++// Only enabled for games without dynamic arrays (the scan below does not look inside them).
++void Engine::CollectDestroyedActors(bool force)
++{
++	if (DestroyedActors.empty())
++		return;
++	if (!force && TotalTime < NextDestroyedActorsCollect)
++		return;
++	NextDestroyedActorsCollect = TotalTime + 5.0f;
++
++	bool supported = (LaunchInfo.IsUnrealTournament() && !LaunchInfo.IsUnrealTournament_469()) || (LaunchInfo.IsUnreal1() && !LaunchInfo.IsUnreal1_227());
++	if (!supported)
++	{
++		DestroyedActors.clear();
++		return;
++	}
++
++	// Give scripts and native code that still look at a just destroyed actor a few seconds
++	const double minAge = 3.0;
++	std::unordered_set<UObject*> candidates;
++	for (const DestroyedActor& d : DestroyedActors)
++	{
++		if (TotalTime - d.Time >= minAge)
++			candidates.insert(d.Actor);
++	}
++	if (candidates.empty())
++		return;
++
++	// Object and struct properties of each class, flattened to offsets
++	struct RefSlot
++	{
++		size_t Offset;
++		int Count;
++		size_t Pitch;
++		UStruct* Struct; // nullptr: object reference, else struct to look inside
++	};
++	static std::unordered_map<UStruct*, std::vector<RefSlot>> slotCache;
++	std::function<const std::vector<RefSlot>&(UStruct*)> getSlots = [&](UStruct* type) -> const std::vector<RefSlot>& {
++		auto it = slotCache.find(type);
++		if (it != slotCache.end())
++			return it->second;
++		std::vector<RefSlot> slots;
++		for (UProperty* prop : type->Properties)
++		{
++			if (dynamic_cast<UObjectProperty*>(prop))
++				slots.push_back({ prop->DataOffset.DataOffset, prop->ArrayDimension, prop->ElementPitch(), nullptr });
++			else if (auto sp = dynamic_cast<UStructProperty*>(prop); sp && sp->Struct)
++				slots.push_back({ prop->DataOffset.DataOffset, prop->ArrayDimension, prop->ElementPitch(), sp->Struct });
++		}
++		return slotCache[type] = std::move(slots);
++	};
++
++	std::unordered_set<UObject*> referenced;
++	std::function<void(UStruct*, uint8_t*, bool)> scan = [&](UStruct* type, uint8_t* data, bool clearRefs) {
++		for (const RefSlot& slot : getSlots(type))
++		{
++			for (int i = 0; i < slot.Count; i++)
++			{
++				uint8_t* element = data + slot.Offset + i * slot.Pitch;
++				if (!slot.Struct)
++				{
++					UObject*& ref = *reinterpret_cast<UObject**>(element);
++					if (ref && candidates.count(ref))
++					{
++						if (clearRefs)
++							ref = nullptr;
++						else
++							referenced.insert(ref);
++					}
++				}
++				else
++				{
++					scan(slot.Struct, element, clearRefs);
++				}
++			}
++		}
++	};
++
++	for (GCObject* gcobj : GC::GetObjects())
++	{
++		UObject* obj = dynamic_cast<UObject*>(gcobj);
++		if (!obj || candidates.count(obj) || !obj->PropertyData.Data || !obj->PropertyData.Class)
++			continue;
++
++		// Like UE1: live actors forget destroyed actors. Anything else keeps them alive.
++		UActor* actor = dynamic_cast<UActor*>(obj);
++		bool clearRefs = actor && actor->Index != -1 && !actor->bDeleteMe();
++		scan(obj->PropertyData.Class, static_cast<uint8_t*>(obj->PropertyData.Data), clearRefs);
++	}
++
++	// Native references
++	for (UActor* a : std::initializer_list<UActor*>{ CameraActor, viewport ? static_cast<UActor*>(viewport->Actor()) : nullptr })
++	{
++		if (a && candidates.count(a))
++			referenced.insert(a);
++	}
++
++	std::vector<GCObject*> freeList;
++	for (UObject* obj : candidates)
++	{
++		if (!referenced.count(obj))
++			freeList.push_back(obj);
++	}
++	if (freeList.empty())
++		return;
++
++	std::unordered_set<UObject*> freeSet;
++	for (GCObject* gcobj : freeList)
++		freeSet.insert(static_cast<UObject*>(gcobj));
++	for (ULevel* level : std::initializer_list<ULevel*>{ Level, EntryLevel })
++	{
++		if (!level)
++			continue;
++		for (UActor* a : level->Actors)
++		{
++			if (!a)
++				continue;
++			a->ChildActors.erase(std::remove_if(a->ChildActors.begin(), a->ChildActors.end(), [&](UActor* c) { return freeSet.count(c) != 0; }), a->ChildActors.end());
++			a->BasedActors.erase(std::remove_if(a->BasedActors.begin(), a->BasedActors.end(), [&](UActor* c) { return freeSet.count(c) != 0; }), a->BasedActors.end());
++			auto& lights = a->TouchingLights.List;
++			size_t before = lights.size();
++			lights.erase(std::remove_if(lights.begin(), lights.end(), [&](UActor* l) { return freeSet.count(l) != 0; }), lights.end());
++			if (lights.size() != before)
++				a->TouchingLights.NeedsUpdate = true;
++		}
++	}
++
++	for (GCObject* gcobj : freeList)
++	{
++		UObject* obj = static_cast<UObject*>(gcobj);
++		if (auto decal = dynamic_cast<UDecal*>(obj))
++			decal->DetachDecal();
++		// Scripts can still move or play sounds on an actor after Destroy() (Razor2 calls SetRoll),
++		// which puts it back in native lists. Take it out of them again.
++		if (auto actor = dynamic_cast<UActor*>(obj))
++		{
++			if (Level)
++				Level->Collision.RemoveFromCollision(actor);
++			actor->RemoveFromBspNode();
++			if (audiodev)
++				audiodev->ActorDestroyed(actor);
++		}
++		// Release strings and other property values before the memory goes
++		if (UClass* cls = obj->PropertyData.Class)
++		{
++			for (UProperty* prop : cls->Properties)
++				prop->DestructArray(obj->PropertyData.Ptr(prop));
++		}
++	}
++
++	DestroyedActors.erase(std::remove_if(DestroyedActors.begin(), DestroyedActors.end(), [&](const DestroyedActor& d) { return freeSet.count(d.Actor) != 0; }), DestroyedActors.end());
++	GC::Free(freeList);
++}
+diff --git a/SurrealEngine/Engine.h b/SurrealEngine/Engine.h
+index 11b9d97..efdfc52 100644
+--- a/SurrealEngine/Engine.h
++++ b/SurrealEngine/Engine.h
+@@ -78,6 +78,14 @@ public:
+ 	void LoadFromSaveFile(const UnrealURL& url);
+ 	void SaveGameToSlot(int32_t slotNum, const std::string& saveDescription) const;
+ 	void UnloadMap();
++
++	// Destroyed actors are kept until nothing refers to them, then freed (see CollectDestroyedActors)
++	void ActorDestroyed(UActor* actor);
++	void CollectDestroyedActors(bool force);
++
++	// Set by SaveConfig. On Android the process is usually killed rather than shut down,
++	// so ini files are written while the game runs instead of only on exit.
++	bool ConfigDirty = false;
+ 	void LoginPlayer();
+ 	void PossessSavedPlayer();
+ 
+@@ -188,6 +196,14 @@ public:
+ 	float CalcTimeElapsed();
+ 
+ 	UActor* CameraActor = nullptr;
++
++	struct DestroyedActor
++	{
++		UActor* Actor = nullptr;
++		double Time = 0.0;
++	};
++	Array<DestroyedActor> DestroyedActors;
++	double NextDestroyedActorsCollect = 0.0;
+ 	vec3 CameraLocation = vec3(0.0f);
+ 	Rotator CameraRotation = Rotator(0,0,0);
+ 	float CameraFovAngle = 95.0f;
+diff --git a/SurrealEngine/GC/GC.cpp b/SurrealEngine/GC/GC.cpp
+index afa9774..777482a 100644
+--- a/SurrealEngine/GC/GC.cpp
++++ b/SurrealEngine/GC/GC.cpp
+@@ -71,6 +71,20 @@ void GC::Collect()
+ 	Sweep();
+ }
+ 
++void GC::Free(const std::vector<GCObject*>& objects)
++{
++	if (objects.empty())
++		return;
++
++	// Sweep frees whatever still has unreferencedFlag set and resets the flag on the rest,
++	// so flag only the objects to free.
++	for (GCAllocation* allocation = allocations; allocation != nullptr; allocation = allocation->allocklistNext)
++		allocation->unreferencedFlag = false;
++	for (GCObject* obj : objects)
++		(((GCAllocation*)obj) - 1)->unreferencedFlag = true;
++	Sweep();
++}
++
+ GCStats GC::GetStats()
+ {
+ 	return stats;
+diff --git a/SurrealEngine/GC/GC.h b/SurrealEngine/GC/GC.h
+index bcf86f3..821a389 100644
+--- a/SurrealEngine/GC/GC.h
++++ b/SurrealEngine/GC/GC.h
+@@ -88,6 +88,10 @@ public:
+ 	}
+ 
+ 	static void Collect();
++
++	// Frees exactly these objects (and nothing else). The caller must know that nothing refers
++	// to them anymore.
++	static void Free(const std::vector<GCObject*>& objects);
+ 	static GCStats GetStats();
+ 	static GCObjectList GetObjects();
+ 
+diff --git a/SurrealEngine/Native/NObject.cpp b/SurrealEngine/Native/NObject.cpp
+index 5d173a8..0e36a4c 100644
+--- a/SurrealEngine/Native/NObject.cpp
++++ b/SurrealEngine/Native/NObject.cpp
+@@ -1448,6 +1448,7 @@ void NObject::RotRand(std::optional<bool> bRoll, Rotator& ReturnValue)
+ void NObject::SaveConfig(UObject* Self)
+ {
+ 	Self->SaveConfig();
++	engine->ConfigDirty = true;
+ }
+ 
+ void NObject::SaveConfig_U227k(UObject* Self, std::optional<bool> bNoWriteINI)
+@@ -1508,6 +1509,7 @@ void NObject::StartsWith_U227(const std::string& Str, const std::string& SubStr,
+ void NObject::StaticSaveConfig(UObject* Class)
+ {
+ 	Class->SaveConfig();
++	engine->ConfigDirty = true;
+ }
+ 
+ void NObject::StringToName_U227(const std::string& S, std::optional<bool> bFind, NameString& ReturnValue)
+diff --git a/SurrealEngine/Package/IniFile.cpp b/SurrealEngine/Package/IniFile.cpp
+index 6aab46e..9c41896 100644
+--- a/SurrealEngine/Package/IniFile.cpp
++++ b/SurrealEngine/Package/IniFile.cpp
+@@ -306,11 +306,10 @@ void IniFile::UpdateFile(const std::string& filename)
+ 				size_t left_bracket_pos = key.find('['),
+ 					   right_bracket_pos = key.find(']');
+ 
+-				int bracket_index = 0;
+-
+ 				if (left_bracket_pos != std::string::npos && right_bracket_pos != std::string::npos && left_bracket_pos < right_bracket_pos)
+ 				{
+-					bracket_index = Convert::to_int32(key.substr(left_bracket_pos, right_bracket_pos - left_bracket_pos + 1));
++					// The file is loaded with "Name[3]" kept as a plain key name (see the loader above),
++					// so look the value up with the same name
+ 					key_without_brackets = key.substr(0, left_bracket_pos);
+ 					key_has_brackets = true;
+ 				}
+@@ -339,10 +338,11 @@ void IniFile::UpdateFile(const std::string& filename)
+ 				}
+ 
+ 				// Read and compare the value of the current line
++				// Keys we don't know keep the value from the file
+ 				if (key_has_brackets)
+-					ini_value = current_section->GetValue(key_without_brackets, "", bracket_index);
++					ini_value = current_section->GetValue(key, value_from_file, 0);
+ 				else
+-					ini_value = current_section->GetValue(key, "", occurance_found ? keyOccurrances[found_index].currentIndex : 0);
++					ini_value = current_section->GetValue(key, value_from_file, occurance_found ? keyOccurrances[found_index].currentIndex : 0);
+ 				
+ 				// Update the current line if the value differs
+ 				if (value_from_file != ini_value)
+diff --git a/SurrealEngine/Packages/Core/UClass.cpp b/SurrealEngine/Packages/Core/UClass.cpp
+index 695cca2..f3c376f 100644
+--- a/SurrealEngine/Packages/Core/UClass.cpp
++++ b/SurrealEngine/Packages/Core/UClass.cpp
+@@ -401,9 +401,10 @@ void UClass::SaveProperties(PropertyDataBlock* propertyBlock)
+ 	{
+ 		if (AnyFlags(prop->PropFlags, PropertyFlags::Config | PropertyFlags::GlobalConfig))
+ 		{
+-			auto ptr = propertyBlock->Ptr(prop);
++			void* arrayPtr = propertyBlock->Ptr(prop);
+ 			for (int arrayIndex = 0; arrayIndex < prop->ArrayDimension; arrayIndex++)
+ 			{
++				void* ptr = prop->GetElement(arrayPtr, arrayIndex);
+ 				NameString name = prop->Name;
+ 				if (prop->ArrayDimension > 1)
+ 					name = NameString(name.ToString() + "[" + std::to_string(arrayIndex) + "]");
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor.cpp b/SurrealEngine/Packages/Engine/Actors/UActor.cpp
+index d7fd1a7..0af59a4 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/UActor.cpp
+@@ -163,6 +163,8 @@ bool UActor::Destroy()
+ 		throw std::runtime_error("Actor index was never set!");
+ 	level->Actors[Index] = nullptr;
+ 
++	engine->ActorDestroyed(this);
++
+ 	return true;
+ }
+ 
+diff --git a/SurrealEngine/Packages/Engine/Resources/Mesh/ULodMesh.cpp b/SurrealEngine/Packages/Engine/Resources/Mesh/ULodMesh.cpp
+index 91d1ac3..a6db560 100644
+--- a/SurrealEngine/Packages/Engine/Resources/Mesh/ULodMesh.cpp
++++ b/SurrealEngine/Packages/Engine/Resources/Mesh/ULodMesh.cpp
+@@ -1,5 +1,6 @@
+ 
+ #include "Precomp.h"
++#include "Engine.h"
+ #include "ULodMesh.h"
+ #include "Packages/Engine/Resources/Level/UModel.h"
+ 
+@@ -227,7 +228,11 @@ void ULodMesh::CheckBuffers()
+ 		}
+ 	}
+ 
+-	// Precalculate DX blend frames by subtracting the pose frame
++	// Precalculate DX blend frames by subtracting the pose frame.
++	// Only Deus Ex uses blend animations: skipping them halves the memory for every other game
++	// (a UT player model is ~40 MB of expanded frames).
++	if (engine && !engine->LaunchInfo.IsDeusEx())
++		return;
+ 	Buffers.BlendVertices.reserve(AnimFrames * Buffers.FrameSize);
+ 	for (int frame = 0; frame < AnimFrames; frame++)
+ 	{
+diff --git a/SurrealEngine/Packages/Engine/Resources/Mesh/UMesh.cpp b/SurrealEngine/Packages/Engine/Resources/Mesh/UMesh.cpp
+index 87db621..acb8654 100644
+--- a/SurrealEngine/Packages/Engine/Resources/Mesh/UMesh.cpp
++++ b/SurrealEngine/Packages/Engine/Resources/Mesh/UMesh.cpp
+@@ -1,5 +1,6 @@
+ 
+ #include "Precomp.h"
++#include "Engine.h"
+ #include "UMesh.h"
+ #include "Package/PackageManager.h"
+ #include "Packages/Engine/Resources/Textures/UTexture.h"
+@@ -441,7 +442,11 @@ void UMesh::CheckBuffers()
+ 		}
+ 	}
+ 
+-	// Precalculate DX blend frames by subtracting the pose frame
++	// Precalculate DX blend frames by subtracting the pose frame.
++	// Only Deus Ex uses blend animations: skipping them halves the memory for every other game
++	// (a UT player model is ~40 MB of expanded frames).
++	if (engine && !engine->LaunchInfo.IsDeusEx())
++		return;
+ 	Buffers.BlendVertices.reserve(AnimFrames * Buffers.FrameSize);
+ 	for (int frame = 0; frame < AnimFrames; frame++)
+ 	{
+diff --git a/SurrealEngine/Utils/Logger.cpp b/SurrealEngine/Utils/Logger.cpp
+index aa6cb8d..f1a8f24 100644
+--- a/SurrealEngine/Utils/Logger.cpp
++++ b/SurrealEngine/Utils/Logger.cpp
+@@ -5,6 +5,9 @@
+ #include "Utils/File.h"
+ #include "VM/Frame.h"
+ #include <unordered_set>
++#ifdef __ANDROID__
++#include <android/log.h>
++#endif
+ 
+ void LogMessage(const std::string& message)
+ {
+@@ -47,6 +50,12 @@ void Logger::LogMessage(const std::string& message)
+ 			Log.push_back(std::move(line));
+ 			if (printLogDebugger)
+ 				printLogDebugger(Log.back());
++#ifdef __ANDROID__
++			__android_log_print(ANDROID_LOG_INFO, "SurrealEngine", "%s%s%s", Log.back().Source.c_str(), Log.back().Source.empty() ? "" : ": ", text.c_str());
++#endif
++			// Keep a bounded history: a script that logs every frame would otherwise grow it forever
++			if (Log.size() > 20000)
++				Log.pop_front();
+ 		}
+ 	}
+ 	else
+@@ -59,6 +68,12 @@ void Logger::LogMessage(const std::string& message)
+ 			Log.push_back(std::move(line));
+ 			if (printLogDebugger)
+ 				printLogDebugger(Log.back());
++#ifdef __ANDROID__
++			__android_log_print(ANDROID_LOG_INFO, "SurrealEngine", "%s%s%s", Log.back().Source.c_str(), Log.back().Source.empty() ? "" : ": ", text.c_str());
++#endif
++			// Keep a bounded history: a script that logs every frame would otherwise grow it forever
++			if (Log.size() > 20000)
++				Log.pop_front();
+ 		}
+ 	}
+ }
+-- 
+2.56.1.windows.2
+
