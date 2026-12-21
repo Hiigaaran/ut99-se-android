@@ -139,13 +139,41 @@ RPC := Índice:Int(registros de la clase)
 
 - Un parámetro ausente vale cero, o el valor por defecto si es `optional`.
 - `int` y `float` ocupan 32 bits. Un `string` va como texto.
-- Índices observados en la clase del jugador (`TMale2`, 206 registros): `ServerMove` = 102,
-  `SetProgressMessage` = 157.
 - En `ServerMove`, el `TimeStamp` es un float que va justo después del índice y su bit de
   presencia.
-- Hay que corregir la tabla de replicación (`Net/Replication.*`): todavía no da esos números. La
-  distancia entre los dos campos coincide, pero con el orden invertido dentro de `PlayerPawn`.
-  Falta deducir el orden exacto entre clases.
+
+### Orden de los registros de replicación
+
+Se dedujo con un actor de prueba propio (`tools/net/NetProbe`, UnrealScript escrito para esto),
+cambiando una propiedad cada 1,5 s y mirando qué índice llegaba:
+
+- Se recorre la jerarquía desde `Actor` hasta la clase concreta.
+- Cada clase añade sus propiedades replicadas y sus funciones replicadas nuevas (una función que
+  sobrescribe a otra conserva el registro del padre), ordenadas por su índice en la tabla de
+  exports del paquete.
+- Un array estático es un solo registro; el elemento va en un byte después del índice.
+- `Actor` da 63 registros y `TMale2` da 199. Con eso, `ServerMove` = 102 y `SetProgressMessage`
+  = 157, como en la captura.
+- El orden en que el servidor manda las propiedades dentro de un bunch no importa.
+
+### Codificación de valores
+
+| Tipo | En el cable |
+|---|---|
+| bool | 1 bit |
+| byte | 8 bits; un byte con `enum` usa ceil(log2(valores)) bits (Role 3, Physics 4) |
+| int, float | 32 bits |
+| string | longitud compacta (con el 0 final) y los bytes |
+| name | `Int(nombres)` sobre las tablas de nombres de los paquetes, en orden |
+| objeto | 1 bit: 1 → `Int(1023)` canal de actor (0 = None); 0 → `Int(objetos)` del mapa de paquetes |
+| vector | `Int(16)` bits B, después 3 × `Int(2^(B+2))` menos `2^(B+1)` |
+| rotator | por componente: 1 bit y, si está, un byte (el valor es byte << 8) |
+| SimAnim (plane) | 4 × int16: frame×10000, rate×5000, tween×1000, last×10000 |
+
+- Un actor creado en el servidor trae su posición como tres floats crudos antes de las
+  propiedades.
+- Con estas reglas, un decodificador de referencia en Python lee 503 de 503 bunches de actor de
+  una sesión de 78 s con 0 bits sobrantes.
 
 ## Diseño por capas
 
@@ -244,19 +272,33 @@ RPC := Índice:Int(registros de la clase)
   - maneja el canal de control: HELLO, CHALLENGE, LOGIN, USES, WELCOME y JOIN.
 - Si la URL de arranque es una dirección (`1.2.3.4`, `host:7777` o `unreal://...`) en lugar de un
   mapa, `Engine::ConnectToServer` se conecta, espera `WELCOME`, arma el mapa de paquetes y carga el
-  mapa que indica el servidor. Después pone `NetMode = NM_Client` y manda `JOIN`.
-- Prueba desde el emulador contra el servidor dedicado 436 del PC (`--es url 10.0.2.2:7777`):
-  - conecta;
-  - carga DM-Deck16][;
-  - registra cada canal de actor con su clase correcta: `TMale1` (el jugador), `Mover0`,
-    `RocketPack`, `ShockCore`, `UT_ShieldBelt`, etc.
-- Todavía no se crean los actores replicados: el mapa corre su propia partida local. Ese es el
-  siguiente paso, y para darlo falta la tabla de replicación correcta.
+  mapa que indica el servidor sin `GameInfo`, con `NetMode = NM_Client`. Solo quedan los actores
+  `bStatic` o `bNoDelete` del mapa. Después manda `JOIN`.
+- `Net/NetClientWorld.*`:
+  - crea los actores que abre el servidor (Role `SimulatedProxy` o el `RemoteRole` de la clase);
+  - aplica propiedades, incluidas Location, Rotation y SimAnim;
+  - ejecuta las funciones que llegan del servidor (ClientSetMusic, ClientMessage, ...);
+  - envía al servidor las funciones replicadas cuyo condicional dice que corren allá
+    (`ServerMove` y las demás `Server...`), con el mismo formato.
+- En el cliente, un actor que solo simula ejecuta los eventos y el código de estado marcados
+  `simulated`, como en UE1.
+- Nuestro jugador empieza en `PlayerRestartState`, que replica el servidor. Después el servidor
+  corrige estado y posición con `ClientAdjustPosition`.
+- `Player.CurrentNetSpeed` toma la velocidad pedida en `NETSPEED`: el script la usa para espaciar
+  los `ServerMove`.
+- Prueba desde el emulador contra un servidor dedicado 436 con 7 bots (`--es url 10.0.2.2:7800`):
+  - el jugador camina, gira, recoge objetos y reaparece;
+  - los bots se ven, se animan y se mueven; los mensajes de muerte y el marcador llegan del
+    servidor.
+- `--es netDebug` pone el log de canales, de las llamadas recibidas y un resumen cada 2 s.
+  `netDebug=face` además gira la vista hacia el pawn más cercano (solo para pruebas).
 - Se corrigió un error de SurrealEngine: `Package::GetExportName` asignaba sobre una referencia y
   sobrescribía la tabla de exports.
 
 ## Pendientes conocidos
 
-- Índice de replicación de propiedades y funciones en la red (ver "Llamadas replicadas").
-- Cómo se codifican los valores: vectores, rotadores, referencias a objetos y bools.
+- Un paquete que el cliente no tiene (por ejemplo, el de un mutador) desplaza el mapa de paquetes;
+  hoy solo se avisa en el log. Falta descargarlo o abortar.
+- Disparo, armas en mano y efectos: llegan, pero falta revisarlos uno por uno.
+- Predicción del movimiento de los demás pawns entre actualizaciones.
 - Diferencias de 451 y 469 en el handshake y en el formato.

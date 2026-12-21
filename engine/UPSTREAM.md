@@ -36,8 +36,9 @@ They apply on top of the base commit with `git am`.
 | 0014 | Engine: free destroyed actors, skip Deus Ex blend frames for other games, save ini files while playing, ini array fixes |
 | 0015 | Network stage 1: UDP socket, UE1 packet framing and replication tables (new `Net/` folder, debug log behind `SURREAL_NETDEBUG`) |
 | 0016 | Network stage 2: client connection to UT 436 servers up to the map load; fix `Package::GetExportName` overwriting the export table |
+| 0017 | Network stage 2b: replicated actors, `ServerMove` and the VM hook for calls sent to the server; simulated-only events and state code on a client |
 
 Most changes are under `#ifdef __ANDROID__` or in Android-only files, so desktop builds behave
 as upstream.
-Patches 0014 to 0016 are the exception. 0015 and 0016 add the `Net/` code, which only runs when the start URL is a server address (or for a debug log). 0016 also fixes `Package::GetExportName` for every platform. In 0014, the actor cleanup, the mesh change and the ini fixes apply to every
+Patches 0014 to 0017 are the exception. 0015 to 0017 add the `Net/` code, which only runs when the start URL is a server address (or for a debug log). 0016 also fixes `Package::GetExportName` for every platform. In 0014, the actor cleanup, the mesh change and the ini fixes apply to every
 platform.

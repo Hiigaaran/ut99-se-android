@@ -1,0 +1,2434 @@
+From f87278bb1a54162bdde8a55632e70001c4a4006c Mon Sep 17 00:00:00 2001
+From: Hiigaaran <7771808+Hiigaaran@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 18:23:14 -0300
+Subject: [PATCH] Network stage 2b: replicated actors, ServerMove and visible
+ bots on a UT 436 server
+
+- Net/NetClientWorld: spawns the actors the server opens, applies their
+  properties (Location, Rotation, SimAnim), runs the functions the server calls
+  and sends the replicated functions whose condition says they run on the
+  server (ServerMove...), with the same encoding.
+- Net/Replication: records per class sorted by export index, one per property;
+  this matches the indices the server uses (ServerMove = 102 in TMale2).
+- Client mode: the map loads without a GameInfo, keeps only static/NoDelete
+  actors and swaps their roles. Actors that only simulate run simulated events
+  and simulated state code only.
+- Our player starts in the replicated PlayerRestartState; Player.CurrentNetSpeed
+  takes the NETSPEED value so the script paces its moves.
+- Frame::RemoteCall hook in the VM for calls that go to the server.
+- SURREAL_NETDEBUG logs received calls and a 2 s summary; "face" turns the view
+  to the nearest pawn for testing.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt                                |   2 +
+ SurrealEngine/Engine.cpp                      | 257 ++++-
+ SurrealEngine/Engine.h                        |  15 +-
+ SurrealEngine/Net/NetClientWorld.cpp          | 682 +++++++++++++
+ SurrealEngine/Net/NetClientWorld.h            |  92 ++
+ SurrealEngine/Net/NetConnection.cpp           |  15 +
+ SurrealEngine/Net/NetConnection.h             |   3 +
+ SurrealEngine/Net/Replication.cpp             |  45 +-
+ SurrealEngine/Net/Replication.h               |   8 +-
+ SurrealEngine/Package/Package.h               |   1 +
+ .../Packages/Engine/Actors/UActor.cpp         | 941 +++++++++---------
+ SurrealEngine/Packages/Engine/Actors/UActor.h |   1 +
+ SurrealEngine/VM/Frame.cpp                    |   7 +
+ SurrealEngine/VM/Frame.h                      |   4 +
+ SurrealEngine/VM/ScriptCall.cpp               |  15 +-
+ 15 files changed, 1553 insertions(+), 535 deletions(-)
+ create mode 100644 engine/SurrealEngine/Net/NetClientWorld.cpp
+ create mode 100644 engine/SurrealEngine/Net/NetClientWorld.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8689b61..79df2b8 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -721,6 +721,8 @@ set(SURREALCOMMON_SOURCES
+ 	SurrealEngine/Net/NetPacket.h
+ 	SurrealEngine/Net/NetConnection.cpp
+ 	SurrealEngine/Net/NetConnection.h
++	SurrealEngine/Net/NetClientWorld.cpp
++	SurrealEngine/Net/NetClientWorld.h
+ 	SurrealEngine/Net/NetSocket.cpp
+ 	SurrealEngine/Net/NetSocket.h
+ 	SurrealEngine/Net/Replication.cpp
+diff --git a/SurrealEngine/Engine.cpp b/SurrealEngine/Engine.cpp
+index 67ffcd5..43381bd 100644
+--- a/SurrealEngine/Engine.cpp
++++ b/SurrealEngine/Engine.cpp
+@@ -40,6 +40,7 @@
+ #include "Packages/Engine/USurrealClient.h"
+ #include "Net/Replication.h"
+ #include "Net/NetConnection.h"
++#include "Net/NetClientWorld.h"
+ #include <chrono>
+ #include <thread>
+ #include "Packages/Engine/Subsystems/UGameEngine.h"
+@@ -177,15 +178,13 @@ void Engine::Run()
+ 			startURL = GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap"));
+ 	}
+ 
++	NetClientMode = joinedServer;
+ 	LoadMap(startURL);
+ 
+-	LoginPlayer();
+-
+ 	if (joinedServer)
+-	{
+-		LevelInfo->NetMode() = NM_Client;
+-		netConnection->Join();
+-	}
++		StartNetClient();
++	else
++		LoginPlayer();
+ 
+ 	auto objprop = GC::Alloc<UObjectProperty>(NameString(), nullptr, ObjectFlags::NoFlags);
+ 	auto vecprop = GC::Alloc<UStructProperty>(NameString(), nullptr, ObjectFlags::NoFlags);
+@@ -221,6 +220,10 @@ void Engine::Run()
+ 				LogMessage("Net: disconnected: " + netConnection->GetError());
+ 				netConnection.reset();
+ 			}
++			else
++			{
++				UpdateNetClientView();
++			}
+ 		}
+ 
+ 		CollectDestroyedActors(false);
+@@ -792,8 +795,47 @@ void Engine::LoadMap(const UnrealURL& url, const std::map<std::string, std::stri
+ 		}
+ 	}
+ 
++	if (NetClientMode)
++	{
++		// As a client the server owns the game: keep only the actors that can't be destroyed and
++		// let the server replicate the rest. The roles swap, the server has the authority.
++		LevelInfo->NetMode() = NM_Client;
++		for (UActor*& actor : Level->Actors)
++		{
++			if (actor && actor != LevelInfo && !actor->bStatic() && !actor->bNoDelete())
++			{
++				actor->bDeleteMe() = true;
++				actor = nullptr;
++			}
++		}
++		for (UActor* actor : Level->Actors)
++		{
++			if (actor)
++				std::swap(actor->Role(), actor->RemoteRole());
++		}
++	}
++
+ 	LinkActorsToLevel();
+ 
++	if (NetClientMode)
++	{
++		GameInfo = nullptr;
++		LevelInfo->Game() = nullptr;
++		if (!LevelInfo->bBegunPlay())
++		{
++			LevelInfo->TimeSeconds() = 0.0f;
++			LevelInfo->bBegunPlay() = true;
++			LevelInfo->bStartup() = true;
++			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PreBeginPlay); }
++			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::BeginPlay); }
++			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PostBeginPlay); }
++			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::SetInitialState); }
++			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) Level->Actors[i]->InitBase(); }
++			LevelInfo->bStartup() = false;
++		}
++		return;
++	}
++
+ 	// Find the game info class
+ 	UClass* gameInfoClass = packages->FindClass(LevelInfo->URL.GetOption("game"));
+ 	if (!gameInfoClass)
+@@ -1021,7 +1063,26 @@ void Engine::NetDebugDumpReplication(UClass* cls)
+ 	for (size_t i = 0; i < info->Records().size(); i++)
+ 	{
+ 		const NetRepRecord& rec = info->Records()[i];
+-		LogMessage("NetRepC " + cls->Name.ToString() + " " + std::to_string(i) + " " + rec.DeclaringClass->Name.ToString() + "." + rec.Field->Name.ToString() + (rec.ArrayIndex ? "[" + std::to_string(rec.ArrayIndex) + "]" : std::string()) + (rec.IsFunction ? " (function)" : "") + " @" + std::to_string(rec.ConditionOffset));
++		auto typeName = [](UProperty* p) {
++			std::string t = p->Class ? p->Class->Name.ToString() : std::string("?");
++			if (auto sp = UObject::TryCast<UStructProperty>(p)) t += ":" + sp->Struct->Name.ToString();
++			if (AnyFlags(p->PropFlags, PropertyFlags::OptionalParm)) t += "?";
++			if (AnyFlags(p->PropFlags, PropertyFlags::CoerceParm)) t += "!";
++			return t;
++		};
++		std::string type;
++		if (auto prop = UObject::TryCast<UProperty>(rec.Field))
++			type = typeName(prop);
++		else if (auto func = UObject::TryCast<UFunction>(rec.Field))
++		{
++			type = std::string(AnyFlags(func->FuncFlags, FunctionFlags::NetReliable) ? "reliable" : "unreliable") + "(";
++			for (UField* f = func->Children; f; f = f->Next)
++				if (auto parm = UObject::TryCast<UProperty>(f))
++					if (AnyFlags(parm->PropFlags, PropertyFlags::Parm) && !AnyFlags(parm->PropFlags, PropertyFlags::ReturnParm))
++						type += parm->Name.ToString() + "=" + typeName(parm) + ",";
++			type += ")";
++		}
++		LogMessage("NetRepC " + cls->Name.ToString() + " " + std::to_string(i) + " " + rec.DeclaringClass->Name.ToString() + "." + rec.Field->Name.ToString() + (rec.ArrayIndex ? "[" + std::to_string(rec.ArrayIndex) + "]" : std::string()) + (rec.IsFunction ? " (function)" : "") + " @" + std::to_string(rec.ConditionOffset) + " " + type);
+ 	}
+ }
+ 
+@@ -1090,7 +1151,10 @@ bool Engine::ConnectToServer(UnrealURL& url)
+ 
+ 	LogMessage("Net: connecting to " + address);
+ 	netConnection = std::make_unique<NetClientConnection>();
+-	if (!netConnection->Connect(address, loginURL))
++	// The speed we ask for is also the one the player's script paces its moves by (Player.CurrentNetSpeed).
++	int netSpeed = viewport->ConfiguredInternetSpeed() > 0 ? viewport->ConfiguredInternetSpeed() : 10000;
++	viewport->CurrentNetSpeed() = netSpeed;
++	if (!netConnection->Connect(address, loginURL, netSpeed))
+ 	{
+ 		LogMessage("Net: " + netConnection->GetError());
+ 		netConnection.reset();
+@@ -1115,9 +1179,9 @@ bool Engine::ConnectToServer(UnrealURL& url)
+ 		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+ 	}
+ 
+-	// Package map: every package the server uses contributes its exports, in USES order.
++	// Package map: every package the server uses contributes its exports and names, in USES order.
+ 	netPackageMap.clear();
+-	uint32_t base = 0;
++	uint32_t objectBase = 0, nameBase = 0;
+ 	for (const auto& use : netConnection->GetPackageUses())
+ 	{
+ 		Package* package = nullptr;
+@@ -1128,62 +1192,179 @@ bool Engine::ConnectToServer(UnrealURL& url)
+ 		catch (const std::exception&)
+ 		{
+ 		}
+-		int count = package ? NetPackageObjectCount(package, use.Generation) : 0;
+-		if (!package)
++		NetPackageMapEntry entry;
++		entry.Pkg = package;
++		entry.Name = use.Package;
++		entry.ObjectBase = objectBase;
++		entry.NameBase = nameBase;
++		if (package)
++			NetPackageCounts(package, use.Generation, entry.ObjectCount, entry.NameCount);
++		else
+ 			LogMessage("Net: missing package " + use.Package + " (" + use.FileName + ")");
+-		LogMessage("Net: uses " + use.Package + " gen " + std::to_string(use.Generation) + " exports " + std::to_string(count));
+-		netPackageMap.push_back({ package, base, (uint32_t)count });
+-		base += count;
++		objectBase += entry.ObjectCount;
++		nameBase += entry.NameCount;
++		netPackageMap.push_back(entry);
+ 	}
+-	netConnection->PackageMapSize = base;
++	netConnection->PackageMapSize = objectBase;
+ 	LogMessage("Net: welcome to " + netConnection->GetLevel() + ", " + std::to_string(netConnection->GetPackageUses().size()) +
+-		" packages, " + std::to_string(base) + " objects in the package map");
+-
+-	netConnection->OnActorChannelOpened = [this](uint32_t channel, uint32_t objectIndex) {
+-		LogMessage("Net: channel " + std::to_string(channel) + " opened for " + NetObjectName(objectIndex));
+-	};
+-	netConnection->OnActorChannelClosed = [](uint32_t channel) {
+-		LogMessage("Net: channel " + std::to_string(channel) + " closed");
+-	};
++		" packages, " + std::to_string(objectBase) + " objects and " + std::to_string(nameBase) + " names in the package map");
+ 
+ 	url.Map = netConnection->GetLevel();
+ 	return true;
+ }
+ 
+-// Number of objects a package had at a generation (the server announces it in USES). Later
+-// generations only append exports, so the map stays compatible with older clients.
+-int Engine::NetPackageObjectCount(Package* package, int generation)
++// Number of objects and names a package had at a generation (the server announces it in USES).
++// Later generations only append exports and names, so the map stays compatible with older clients.
++void Engine::NetPackageCounts(Package* package, int generation, uint32_t& objects, uint32_t& names)
+ {
+-	int count = package->GetExportCount();
++	objects = (uint32_t)package->GetExportCount();
++	names = (uint32_t)package->GetNameCount();
+ 	FILE* file = fopen(package->GetPackageFilePath().c_str(), "rb");
+ 	if (!file)
+-		return count;
++		return;
+ 	uint8_t header[60];
+ 	if (fread(header, 1, sizeof(header), file) == sizeof(header))
+ 	{
+ 		auto u16 = [&](int pos) { return (int)(header[pos] | (header[pos + 1] << 8)); };
+-		auto i32 = [&](int pos) { return (int)(header[pos] | (header[pos + 1] << 8) | (header[pos + 2] << 16) | ((uint32_t)header[pos + 3] << 24)); };
++		auto i32 = [&](const uint8_t* p) { return (uint32_t)(p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24)); };
+ 		int version = u16(4);
+-		int generationCount = i32(52);
++		int generationCount = (int)i32(header + 52);
+ 		if (version >= 68 && generation > 0 && generation <= generationCount && fseek(file, 56 + (generation - 1) * 8, SEEK_SET) == 0)
+ 		{
+ 			uint8_t entry[8];
+ 			if (fread(entry, 1, 8, file) == 8)
+-				count = (int)(entry[0] | (entry[1] << 8) | (entry[2] << 16) | ((uint32_t)entry[3] << 24));
++			{
++				objects = i32(entry);
++				names = i32(entry + 4);
++			}
+ 		}
+ 	}
+ 	fclose(file);
+-	return count;
+ }
+ 
+-std::string Engine::NetObjectName(uint32_t objectIndex)
++// The map is loaded: replicate the server's actors into it and send JOIN.
++void Engine::StartNetClient()
+ {
+-	for (const auto& entry : netPackageMap)
++	netWorld = std::make_unique<NetClientWorld>(netPackageMap);
++	netConnection->OnActorChannelOpened = [this](uint32_t channel, uint32_t objectIndex) {
++		if (getenv("SURREAL_NETDEBUG"))
++			LogMessage("Net: channel " + std::to_string(channel) + " opened for " + netWorld->ObjectName(objectIndex));
++		netWorld->ChannelOpened(channel, objectIndex);
++	};
++	netConnection->OnActorChannelClosed = [this](uint32_t channel) {
++		netWorld->ChannelClosed(channel);
++	};
++	netConnection->OnActorBunch = [this](uint32_t channel, BitReader& data) {
++		netWorld->ReceiveBunch(channel, data);
++	};
++	netWorld->SendBunch = [this](uint32_t channel, const BitWriter& data, bool reliable) {
++		if (netConnection)
++			netConnection->SendActorBunch(channel, data, reliable);
++	};
++	Frame::RemoteCall = [](UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args) {
++		return engine->netWorld && engine->netWorld->TrySendFunction(func, instance, args);
++	};
++
++	// Until the server sends our pawn, look at the map from a spectator at a player start.
++	UClass* viewClass = packages->FindClass("Engine.Spectator");
++	if (!viewClass)
++		viewClass = packages->FindClass(packages->GetIniValue("system", "URL", "Class"));
++	vec3 location = LevelInfo->Location();
++	Rotator rotation(0, 0, 0);
++	for (UActor* actor : Level->Actors)
++	{
++		if (actor && actor->IsA("PlayerStart"))
++		{
++			location = actor->Location();
++			rotation = actor->Rotation();
++			break;
++		}
++	}
++	UPlayerPawn* pawn = UObject::Cast<UPlayerPawn>(LevelInfo->Spawn(viewClass, nullptr, NameString(), location, rotation));
++	if (!pawn)
++		Exception::Throw("Could not create the view for the network game");
++	pawn->ViewRotation() = rotation;
++	viewport->Actor() = pawn;
++	viewport->Actor()->Player() = viewport;
++	CallEvent(viewport->Actor(), EventName::Possess);
++
++	netConnection->Join();
++}
++
++// Moves the view to our pawn once the server has sent it.
++void Engine::UpdateNetClientView()
++{
++	if (!netWorld)
++		return;
++	UPlayerPawn* pawn = UObject::TryCast<UPlayerPawn>(netWorld->GetLocalPawn());
++
++	// The server starts our player in PlayerRestartState (GameInfo.StartPlayer) and from then on
++	// tells us the state in ClientAdjustPosition, the answer to our moves. Our moves only go out
++	// from a state, so begin in the one it replicated.
++	static UPlayerPawn* startedPawn = nullptr;
++	if (pawn && pawn != startedPawn && !pawn->bDeleteMe() && !pawn->PlayerReStartState().IsNone())
++	{
++		startedPawn = pawn;
++		pawn->GotoState(pawn->PlayerReStartState(), {});
++		LogMessage("Net: our player starts in " + pawn->PlayerReStartState().ToString());
++	}
++
++	const char* netDebugValue = getenv("SURREAL_NETDEBUG");
++	if (pawn && netDebugValue && strstr(netDebugValue, "face"))
++	{
++		// Debugging aid: keep the view on the nearest other pawn.
++		UPawn* nearest = nullptr;
++		float best = 1e9f;
++		for (UActor* a : Level->Actors)
++		{
++			UPawn* other = UObject::TryCast<UPawn>(a);
++			if (!other || other == pawn || other->bDeleteMe() || other->bHidden())
++				continue;
++			float d = length(other->Location() - pawn->Location());
++			if (d < best) { best = d; nearest = other; }
++		}
++		if (nearest)
++		{
++			vec3 dir = nearest->Location() - pawn->Location();
++			pawn->ViewRotation().Yaw = (int)(std::atan2(dir.y, dir.x) * 32768.0f / 3.14159265f) & 0xffff;
++			pawn->ViewRotation().Pitch = 0;
++		}
++	}
++
++	if (netDebugValue)
++	{
++		static float nextReport = 0.0f;
++		if (pawn && TotalTime > nextReport)
++		{
++			nextReport = (float)TotalTime + 2.0f;
++			const vec3& l = pawn->Location();
++			LogMessage("Net: pawn state " + pawn->GetStateName().ToString() + " at " + std::to_string((int)l.x) + "," + std::to_string((int)l.y) + "," + std::to_string((int)l.z) +
++				" yaw " + std::to_string(pawn->Rotation().Yaw) + " physics " + std::to_string((int)pawn->Physics()) + ", sent " + netWorld->SentSummary());
++			for (UActor* a : Level->Actors)
++			{
++				UPawn* other = UObject::TryCast<UPawn>(a);
++				if (!other || other == pawn || other->bDeleteMe())
++					continue;
++				const vec3& o = other->Location();
++				LogMessage("Net:   " + other->Name.ToString() + " at " + std::to_string((int)o.x) + "," + std::to_string((int)o.y) + "," + std::to_string((int)o.z) +
++					" state " + other->GetStateName().ToString() + " mesh " + (other->Mesh() ? other->Mesh()->Name.ToString() : std::string("None")) +
++					" draw " + std::to_string((int)other->DrawType()) + " hidden " + std::to_string((int)other->bHidden()) + " role " + std::to_string((int)other->Role()) +
++					" anim " + other->AnimSequence().ToString() + " frame " + std::to_string(other->AnimFrame()));
++			}
++		}
++	}
++	if (!pawn || pawn->bDeleteMe() || viewport->Actor() == pawn)
++		return;
++
++	UPlayerPawn* old = viewport->Actor();
++	viewport->Actor() = pawn;
++	pawn->Player() = viewport;
++	if (old)
+ 	{
+-		if (objectIndex >= entry.Base && objectIndex < entry.Base + entry.Count)
+-			return entry.Pkg->GetExportName((int)(objectIndex - entry.Base) + 1);
++		old->Player() = nullptr;
++		old->Destroy();
+ 	}
+-	return "object " + std::to_string(objectIndex);
++	LogMessage("Net: viewing through " + pawn->Name.ToString());
+ }
+ 
+ void Engine::LoginPlayer()
+diff --git a/SurrealEngine/Engine.h b/SurrealEngine/Engine.h
+index a5b8a84..ebd496c 100644
+--- a/SurrealEngine/Engine.h
++++ b/SurrealEngine/Engine.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "Utils/Logger.h"
++#include "Net/NetClientWorld.h"
+ #include "Math/vec.h"
+ #include "Math/mat.h"
+ #include "Math/floating.h"
+@@ -65,6 +66,7 @@ struct MeshFace;
+ static constexpr int32_t DONT_SAVE_GAME = -2; // Since -1 might be used as the autosave slot in some UE1 games...
+ 
+ class NetClientConnection;
++class NetClientWorld;
+ class Package;
+ 
+ class Engine : public GameWindowHost
+@@ -94,17 +96,14 @@ public:
+ 	void NetDebugDumpReplication(UClass* cls);
+ 	static bool IsServerAddress(const std::string& map);
+ 	bool ConnectToServer(UnrealURL& url);
+-	std::string NetObjectName(uint32_t objectIndex);
+-	int NetPackageObjectCount(Package* package, int generation);
++	void NetPackageCounts(Package* package, int generation, uint32_t& objects, uint32_t& names);
++	void StartNetClient();
++	void UpdateNetClientView();
+ 
+-	struct NetPackageMapEntry
+-	{
+-		Package* Pkg = nullptr;
+-		uint32_t Base = 0;
+-		uint32_t Count = 0;
+-	};
+ 	std::unique_ptr<NetClientConnection> netConnection;
++	std::unique_ptr<NetClientWorld> netWorld;
+ 	std::vector<NetPackageMapEntry> netPackageMap;
++	bool NetClientMode = false; // the map is loaded as a client of a server: no GameInfo, the server's actors are replicated
+ 	void PossessSavedPlayer();
+ 
+ 	UObject* FindObject(NameString name, NameString className);
+diff --git a/SurrealEngine/Net/NetClientWorld.cpp b/SurrealEngine/Net/NetClientWorld.cpp
+new file mode 100644
+index 0000000..8011944
+--- /dev/null
++++ b/SurrealEngine/Net/NetClientWorld.cpp
+@@ -0,0 +1,682 @@
++#include "Precomp.h"
++#include "NetClientWorld.h"
++#include "Replication.h"
++#include "NetPacket.h"
++#include "Engine.h"
++#include "Package/Package.h"
++#include "Packages/Core/UClass.h"
++#include "Packages/Core/UEnum.h"
++#include "Packages/Core/UFunction.h"
++#include "Packages/Core/Properties/UProperty.h"
++#include "Packages/Core/Properties/UBoolProperty.h"
++#include "Packages/Core/Properties/UByteProperty.h"
++#include "Packages/Core/Properties/UIntProperty.h"
++#include "Packages/Core/Properties/UFloatProperty.h"
++#include "Packages/Core/Properties/UNameProperty.h"
++#include "Packages/Core/Properties/UObjectProperty.h"
++#include "Packages/Core/Properties/UStrProperty.h"
++#include "Packages/Core/Properties/UStringProperty.h"
++#include "Packages/Core/Properties/UStructProperty.h"
++#include "Packages/Engine/Actors/UActor.h"
++#include "Packages/Engine/Actors/Info/ULevelInfo.h"
++#include "Packages/Engine/Actors/Pawn/UPlayerPawn.h"
++#include "Packages/Engine/Resources/Level/ULevel.h"
++#include "VM/ScriptCall.h"
++#include "VM/ExpressionValue.h"
++#include "Utils/Logger.h"
++
++// Roles as the engine numbers them (ENetRole).
++enum : uint8_t
++{
++	NetRole_None = 0,
++	NetRole_DumbProxy = 1,
++	NetRole_SimulatedProxy = 2,
++	NetRole_AutonomousProxy = 3,
++	NetRole_Authority = 4
++};
++
++NetClientWorld::NetClientWorld(std::vector<NetPackageMapEntry> map) : packageMap(std::move(map))
++{
++	for (const auto& entry : packageMap)
++	{
++		objectCount = std::max(objectCount, entry.ObjectBase + entry.ObjectCount);
++		nameCount = std::max(nameCount, entry.NameBase + entry.NameCount);
++	}
++}
++
++UObject* NetClientWorld::ResolveObject(uint32_t objectIndex)
++{
++	for (const auto& entry : packageMap)
++	{
++		if (objectIndex >= entry.ObjectBase && objectIndex < entry.ObjectBase + entry.ObjectCount)
++		{
++			Package* pkg = entry.Pkg;
++			// The map objects must be the ones of the level that is loaded, not a second copy.
++			if (engine->LevelPackage && engine->LevelPackage->GetPackageName() == NameString(entry.Name))
++				pkg = engine->LevelPackage;
++			if (!pkg)
++				return nullptr;
++			try
++			{
++				return pkg->GetUObject((int)(objectIndex - entry.ObjectBase) + 1);
++			}
++			catch (const std::exception& e)
++			{
++				LogMessage(std::string("Net: could not load object ") + std::to_string(objectIndex) + ": " + e.what());
++				return nullptr;
++			}
++		}
++	}
++	return nullptr;
++}
++
++std::string NetClientWorld::ObjectName(uint32_t objectIndex)
++{
++	for (const auto& entry : packageMap)
++	{
++		if (objectIndex >= entry.ObjectBase && objectIndex < entry.ObjectBase + entry.ObjectCount && entry.Pkg)
++			return entry.Name + "." + entry.Pkg->GetExportName((int)(objectIndex - entry.ObjectBase) + 1);
++	}
++	return "object " + std::to_string(objectIndex);
++}
++
++UObject* NetClientWorld::ReadObject(BitReader& reader)
++{
++	// 1 + channel for an actor that has a channel (channel 0 is None), 0 + package map index otherwise.
++	if (reader.ReadBit())
++	{
++		uint32_t channel = reader.ReadInt(NetProtocol::MaxChannels);
++		auto it = channels.find(channel);
++		if (it == channels.end() || !it->second.Actor || it->second.Actor->bDeleteMe())
++			return nullptr;
++		return it->second.Actor;
++	}
++	return ResolveObject(reader.ReadInt(objectCount));
++}
++
++NameString NetClientWorld::ReadName(BitReader& reader)
++{
++	uint32_t index = reader.ReadInt(nameCount);
++	for (const auto& entry : packageMap)
++	{
++		if (index >= entry.NameBase && index < entry.NameBase + entry.NameCount && entry.Pkg)
++			return entry.Pkg->GetName((int)(index - entry.NameBase));
++	}
++	return NameString();
++}
++
++static int EnumBits(UEnum* enumType)
++{
++	int count = (int)enumType->ElementNames.size();
++	int bits = 0;
++	while ((1 << bits) < count)
++		bits++;
++	return std::max(bits, 1);
++}
++
++static vec3 ReadNetVector(BitReader& reader)
++{
++	int bits = (int)reader.ReadInt(16);
++	uint32_t bias = 1u << (bits + 1);
++	uint32_t max = 1u << (bits + 2);
++	vec3 v;
++	v.x = (float)((int)reader.ReadInt(max) - (int)bias);
++	v.y = (float)((int)reader.ReadInt(max) - (int)bias);
++	v.z = (float)((int)reader.ReadInt(max) - (int)bias);
++	return v;
++}
++
++static Rotator ReadNetRotator(BitReader& reader)
++{
++	Rotator r(0, 0, 0);
++	if (reader.ReadBit()) r.Pitch = reader.ReadByte() << 8;
++	if (reader.ReadBit()) r.Yaw = reader.ReadByte() << 8;
++	if (reader.ReadBit()) r.Roll = reader.ReadByte() << 8;
++	return r;
++}
++
++bool NetClientWorld::ReadValue(UProperty* prop, void* data, BitReader& reader, std::string& error)
++{
++	if (auto boolProp = UObject::TryCast<UBoolProperty>(prop))
++	{
++		boolProp->SetBool(data, reader.ReadBit());
++	}
++	else if (auto byteProp = UObject::TryCast<UByteProperty>(prop))
++	{
++		*static_cast<uint8_t*>(data) = byteProp->EnumType ? (uint8_t)reader.ReadBits(EnumBits(byteProp->EnumType)) : reader.ReadByte();
++	}
++	else if (UObject::TryCast<UIntProperty>(prop))
++	{
++		*static_cast<int32_t*>(data) = reader.ReadInt32();
++	}
++	else if (UObject::TryCast<UFloatProperty>(prop))
++	{
++		*static_cast<float*>(data) = reader.ReadFloat();
++	}
++	else if (UObject::TryCast<UStrProperty>(prop) || UObject::TryCast<UStringProperty>(prop))
++	{
++		std::string value = reader.ReadString();
++		*static_cast<std::string*>(data) = value;
++	}
++	else if (UObject::TryCast<UNameProperty>(prop))
++	{
++		*static_cast<NameString*>(data) = ReadName(reader);
++	}
++	else if (auto objProp = UObject::TryCast<UObjectProperty>(prop))
++	{
++		UObject* obj = ReadObject(reader);
++		// A reference of the wrong kind (a stale channel, for example) becomes None.
++		if (obj && objProp->ObjectClass && !obj->IsA(objProp->ObjectClass->Name))
++			obj = nullptr;
++		*static_cast<UObject**>(data) = obj;
++	}
++	else if (auto structProp = UObject::TryCast<UStructProperty>(prop))
++	{
++		std::string name = structProp->Struct ? structProp->Struct->Name.ToString() : std::string();
++		if (name == "Vector")
++		{
++			*static_cast<vec3*>(data) = ReadNetVector(reader);
++		}
++		else if (name == "Rotator")
++		{
++			*static_cast<Rotator*>(data) = ReadNetRotator(reader);
++		}
++		else if (name == "Plane")
++		{
++			// Only SimAnim uses it: four 16 bit values (frame, rate, tween rate, last frame)
++			float* plane = static_cast<float*>(data);
++			for (int i = 0; i < 4; i++)
++				plane[i] = (float)(int16_t)reader.ReadBits(16);
++		}
++		else
++		{
++			error = "struct " + name;
++			return false;
++		}
++	}
++	else
++	{
++		error = "property type " + prop->Class->Name.ToString();
++		return false;
++	}
++	return !reader.IsError();
++}
++
++void NetClientWorld::AfterPropertyChange(UActor* actor, UProperty* prop)
++{
++	const NameString& name = prop->Name;
++	if (name == NameString("SimAnim"))
++	{
++		// SimAnim holds frame * 10000, rate * 5000, tween rate * 1000 and last frame * 10000
++		float* plane = static_cast<float*>(static_cast<void*>(static_cast<uint8_t*>(actor->PropertyData.Data) + prop->DataOffset.DataOffset));
++		actor->AnimFrame() = plane[0] / 10000.0f;
++		actor->AnimRate() = plane[1] / 5000.0f;
++		actor->TweenRate() = plane[2] / 1000.0f;
++		actor->AnimLast() = plane[3] / 10000.0f;
++	}
++}
++
++bool NetClientWorld::ReadProperty(UActor* actor, NetClassInfo* info, BitReader& reader, std::string& error)
++{
++	const auto& records = info->Records();
++	uint32_t index = reader.ReadInt((uint32_t)records.size());
++	if (reader.IsError())
++	{
++		error = "truncated index";
++		return false;
++	}
++	if (index >= records.size())
++	{
++		error = "index " + std::to_string(index) + " out of range";
++		return false;
++	}
++
++	const NetRepRecord& record = records[index];
++	if (record.IsFunction)
++		return CallFunction(actor, static_cast<UFunction*>(record.Field), reader, error);
++
++	UProperty* prop = static_cast<UProperty*>(record.Field);
++	int element = 0;
++	if (prop->ArrayDimension > 1)
++	{
++		element = reader.ReadByte();
++		if (element >= prop->ArrayDimension)
++		{
++			error = prop->Name.ToString() + " element " + std::to_string(element);
++			return false;
++		}
++	}
++
++	if (prop->Name == NameString("Location") || prop->Name == NameString("Rotation"))
++	{
++		// Go through SetLocation/SetRotation so that collision and zones follow.
++		uint8_t temp[sizeof(vec3) > sizeof(Rotator) ? sizeof(vec3) : sizeof(Rotator)] = {};
++		if (!ReadValue(prop, temp, reader, error))
++			return false;
++		if (prop->Name == NameString("Location"))
++			actor->SetLocation(*reinterpret_cast<vec3*>(temp));
++		else
++			actor->SetRotation(*reinterpret_cast<Rotator*>(temp));
++		return true;
++	}
++
++	void* data = static_cast<uint8_t*>(actor->PropertyData.Data) + prop->DataOffset.DataOffset + element * prop->ElementPitch();
++	if (!ReadValue(prop, data, reader, error))
++	{
++		error = prop->Name.ToString() + ": " + error;
++		return false;
++	}
++	AfterPropertyChange(actor, prop);
++	return true;
++}
++
++bool NetClientWorld::CallFunction(UActor* actor, UFunction* func, BitReader& reader, std::string& error)
++{
++	Array<ExpressionValue> args;
++	for (UField* field = func->Children; field; field = field->Next)
++	{
++		UProperty* param = UObject::TryCast<UProperty>(field);
++		if (!param || !AnyFlags(param->PropFlags, PropertyFlags::Parm) || AnyFlags(param->PropFlags, PropertyFlags::ReturnParm))
++			continue;
++
++		if (UObject::TryCast<UBoolProperty>(param))
++		{
++			args.push_back(ExpressionValue::BoolValue(reader.ReadBit()));
++			continue;
++		}
++
++		ExpressionValue value = ExpressionValue::DefaultValue(param);
++		if (reader.ReadBit()) // the parameter was sent (absent ones are zero)
++		{
++			// Decode into a scratch value of the parameter's type, then wrap it.
++			alignas(16) uint8_t scratch[64] = {};
++			std::string text;
++			NameString name;
++			void* target = scratch;
++			if (UObject::TryCast<UStrProperty>(param) || UObject::TryCast<UStringProperty>(param))
++				target = &text;
++			else if (UObject::TryCast<UNameProperty>(param))
++				target = &name;
++			if (!ReadValue(param, target, reader, error))
++			{
++				error = func->Name.ToString() + "." + param->Name.ToString() + ": " + error;
++				return false;
++			}
++			if (UObject::TryCast<UByteProperty>(param)) value = ExpressionValue::ByteValue(scratch[0]);
++			else if (UObject::TryCast<UIntProperty>(param)) value = ExpressionValue::IntValue(*reinterpret_cast<int32_t*>(scratch));
++			else if (UObject::TryCast<UFloatProperty>(param)) value = ExpressionValue::FloatValue(*reinterpret_cast<float*>(scratch));
++			else if (target == &text) value = ExpressionValue::StringValue(text);
++			else if (target == &name) value = ExpressionValue::NameValue(name);
++			else if (UObject::TryCast<UObjectProperty>(param)) value = ExpressionValue::ObjectValue(*reinterpret_cast<UObject**>(scratch));
++			else if (auto sp = UObject::TryCast<UStructProperty>(param))
++			{
++				if (sp->Struct && sp->Struct->Name == NameString("Vector")) value = ExpressionValue::VectorValue(*reinterpret_cast<vec3*>(scratch));
++				else if (sp->Struct && sp->Struct->Name == NameString("Rotator")) value = ExpressionValue::RotatorValue(*reinterpret_cast<Rotator*>(scratch));
++				else
++				{
++					error = func->Name.ToString() + "." + param->Name.ToString() + ": struct parameter";
++					return false;
++				}
++			}
++		}
++		args.push_back(value);
++	}
++
++	if (getenv("SURREAL_NETDEBUG") && func->Name != NameString("ClientAdjustPosition"))
++		LogMessage("Net: call " + func->Name.ToString() + " on " + (actor ? actor->Name.ToString() : std::string("None")) +
++			(actor && !FindEventFunction(actor, func->Name) ? " (no function here)" : ""));
++	if (actor && !actor->bDeleteMe())
++	{
++		try
++		{
++			CallEvent(actor, func->Name, args);
++		}
++		catch (const std::exception& e)
++		{
++			if (reported.insert("call " + func->Name.ToString()).second)
++				LogMessage("Net: " + func->Name.ToString() + " failed: " + e.what());
++		}
++	}
++	return true;
++}
++
++UActor* NetClientWorld::SpawnReplicatedActor(UClass* cls, const vec3& location)
++{
++	if (!cls || (cls->ClsFlags & ClassFlags::Abstract))
++		return nullptr;
++
++	ULevel* level = engine->Level;
++	ULevelInfo* levelInfo = engine->LevelInfo;
++
++	static std::map<NameString, int> nextIndex;
++	NameString name = cls->Name.ToString() + "_net" + std::to_string(nextIndex[cls->Name]++);
++	UActor* actor = UObject::Cast<UActor>(engine->LevelPackage->NewObject(name, cls, ObjectFlags::Transient, true));
++
++	actor->Outer() = levelInfo->Outer();
++	actor->XLevel() = level;
++	actor->Level() = levelInfo;
++	actor->Tag() = cls->Name;
++	actor->Brush() = nullptr;
++	actor->Location() = location;
++	actor->OldLocation() = location;
++	actor->Region().Zone = levelInfo;
++	// The server keeps authority: this copy simulates (the open bunch may change it, see Role).
++	actor->Role() = actor->RemoteRole() ? actor->RemoteRole() : (uint8_t)NetRole_SimulatedProxy;
++	actor->RemoteRole() = NetRole_Authority;
++	actor->Index = (int)level->Actors.size();
++	level->Actors.push_back(actor);
++	level->Collision.AddToCollision(actor);
++
++	CallEvent(actor, EventName::Spawned);
++	CallEvent(actor, EventName::PreBeginPlay);
++	CallEvent(actor, EventName::BeginPlay);
++	if (actor->bDeleteMe())
++		return nullptr;
++	actor->InitActorZone();
++	CallEvent(actor, EventName::PostBeginPlay);
++	CallEvent(actor, EventName::SetInitialState);
++	actor->InitBase();
++	return actor->bDeleteMe() ? nullptr : actor;
++}
++
++void NetClientWorld::ChannelOpened(uint32_t channelIndex, uint32_t objectIndex)
++{
++	Channel& channel = channels[channelIndex];
++	channel = Channel();
++	channel.Object = ResolveObject(objectIndex);
++	if (UClass* cls = UObject::TryCast<UClass>(channel.Object))
++	{
++		channel.NeedsSpawn = true;
++		(void)cls;
++	}
++	else if (UActor* actor = UObject::TryCast<UActor>(channel.Object))
++	{
++		channel.Actor = actor; // an actor of the map
++		actorChannels[actor] = channelIndex;
++	}
++	else
++	{
++		channel.Broken = true;
++		LogMessage("Net: channel " + std::to_string(channelIndex) + " opened for unknown object " + ObjectName(objectIndex));
++	}
++}
++
++void NetClientWorld::ChannelClosed(uint32_t channelIndex)
++{
++	auto it = channels.find(channelIndex);
++	if (it == channels.end())
++		return;
++	UActor* actor = it->second.Actor;
++	bool spawned = UObject::TryCast<UClass>(it->second.Object) != nullptr;
++	channels.erase(it);
++	if (actor)
++		actorChannels.erase(actor);
++	if (actor && spawned && !actor->bDeleteMe())
++	{
++		if (actor == localPawn)
++			return; // keep the view; the server will send a new pawn
++		actor->Destroy();
++	}
++}
++
++void NetClientWorld::ReceiveBunch(uint32_t channelIndex, BitReader& reader)
++{
++	auto it = channels.find(channelIndex);
++	if (it == channels.end())
++		return;
++	Channel& channel = it->second;
++	if (channel.Broken)
++		return;
++
++	if (channel.NeedsSpawn)
++	{
++		// A spawned actor starts with its location as three floats.
++		vec3 location;
++		location.x = reader.ReadFloat();
++		location.y = reader.ReadFloat();
++		location.z = reader.ReadFloat();
++		channel.NeedsSpawn = false;
++		UClass* cls = UObject::Cast<UClass>(channel.Object);
++		channel.Actor = SpawnReplicatedActor(cls, location);
++		if (channel.Actor)
++			actorChannels[channel.Actor] = channelIndex;
++		if (!channel.Actor)
++		{
++			channel.Broken = true;
++			if (reported.insert("spawn " + cls->Name.ToString()).second)
++				LogMessage("Net: could not spawn " + cls->Name.ToString());
++			return;
++		}
++	}
++
++	UActor* actor = channel.Actor;
++	if (!actor || actor->bDeleteMe())
++		return;
++
++	NetClassInfo* info = NetClassInfo::Get(actor->Class);
++	while (reader.BitsLeft() > 0)
++	{
++		std::string error;
++		if (!ReadProperty(actor, info, reader, error))
++		{
++			channel.Broken = true;
++			if (reported.insert(actor->Class->Name.ToString() + error).second)
++				LogMessage("Net: stopped reading " + actor->Class->Name.ToString() + " (channel " + std::to_string(channelIndex) + "): " + error);
++			return;
++		}
++	}
++
++	if (!localPawn && actor->Role() == NetRole_AutonomousProxy && UObject::TryCast<UPlayerPawn>(actor))
++	{
++		localPawn = actor;
++		LogMessage("Net: our pawn is " + actor->Name.ToString() + " on channel " + std::to_string(channelIndex));
++	}
++}
++
++static void WriteNetVector(BitWriter& writer, const vec3& v)
++{
++	int x = (int)std::round(v.x), y = (int)std::round(v.y), z = (int)std::round(v.z);
++	int largest = std::max(std::abs(x), std::max(std::abs(y), std::abs(z)));
++	int bits = 0;
++	while (bits < 15 && largest >= (1 << (bits + 1)))
++		bits++;
++	int bias = 1 << (bits + 1);
++	uint32_t max = 1u << (bits + 2);
++	writer.WriteInt(bits, 16);
++	writer.WriteInt((uint32_t)std::clamp(x + bias, 0, (int)max - 1), max);
++	writer.WriteInt((uint32_t)std::clamp(y + bias, 0, (int)max - 1), max);
++	writer.WriteInt((uint32_t)std::clamp(z + bias, 0, (int)max - 1), max);
++}
++
++static void WriteNetRotator(BitWriter& writer, const Rotator& r)
++{
++	for (int component : { r.Pitch, r.Yaw, r.Roll })
++	{
++		uint8_t value = (uint8_t)((component >> 8) & 0xff);
++		writer.WriteBit(value != 0);
++		if (value != 0)
++			writer.WriteByte(value);
++	}
++}
++
++void NetClientWorld::WriteObject(UObject* obj, BitWriter& writer)
++{
++	if (UActor* actor = UObject::TryCast<UActor>(obj))
++	{
++		auto it = actorChannels.find(actor);
++		if (it != actorChannels.end())
++		{
++			writer.WriteBit(true);
++			writer.WriteInt(it->first ? it->second : 0, NetProtocol::MaxChannels);
++			return;
++		}
++	}
++	if (obj && obj->package)
++	{
++		for (const auto& entry : packageMap)
++		{
++			bool samePackage = entry.Pkg == obj->package ||
++				(engine->LevelPackage == obj->package && engine->LevelPackage->GetPackageName() == NameString(entry.Name));
++			if (samePackage && obj->exportIndex < entry.ObjectCount)
++			{
++				writer.WriteBit(false);
++				writer.WriteInt(entry.ObjectBase + obj->exportIndex, objectCount);
++				return;
++			}
++		}
++	}
++	// None
++	writer.WriteBit(true);
++	writer.WriteInt(0, NetProtocol::MaxChannels);
++}
++
++bool NetClientWorld::WriteValue(UProperty* prop, const ExpressionValue& value, BitWriter& writer)
++{
++	if (auto byteProp = UObject::TryCast<UByteProperty>(prop))
++	{
++		if (byteProp->EnumType)
++			writer.WriteBits(value.ToByte(), EnumBits(byteProp->EnumType));
++		else
++			writer.WriteByte(value.ToByte());
++	}
++	else if (UObject::TryCast<UIntProperty>(prop))
++		writer.WriteInt32(value.ToInt());
++	else if (UObject::TryCast<UFloatProperty>(prop))
++		writer.WriteFloat(value.ToFloat());
++	else if (UObject::TryCast<UStrProperty>(prop) || UObject::TryCast<UStringProperty>(prop))
++		writer.WriteString(value.ToString());
++	else if (UObject::TryCast<UObjectProperty>(prop))
++		WriteObject(value.ToObject(), writer);
++	else if (auto structProp = UObject::TryCast<UStructProperty>(prop))
++	{
++		if (structProp->Struct && structProp->Struct->Name == NameString("Vector"))
++			WriteNetVector(writer, value.ToVector());
++		else if (structProp->Struct && structProp->Struct->Name == NameString("Rotator"))
++			WriteNetRotator(writer, value.ToRotator());
++		else
++			return false;
++	}
++	else
++		return false; // names are not needed by the functions UT calls on the server so far
++	return true;
++}
++
++static bool IsZeroValue(UProperty* prop, const ExpressionValue& value)
++{
++	if (UObject::TryCast<UByteProperty>(prop)) return value.ToByte() == 0;
++	if (UObject::TryCast<UIntProperty>(prop)) return value.ToInt() == 0;
++	if (UObject::TryCast<UFloatProperty>(prop)) return value.ToFloat() == 0.0f;
++	if (UObject::TryCast<UStrProperty>(prop) || UObject::TryCast<UStringProperty>(prop)) return value.ToString().empty();
++	if (UObject::TryCast<UObjectProperty>(prop)) return value.ToObject() == nullptr;
++	if (auto structProp = UObject::TryCast<UStructProperty>(prop))
++	{
++		if (structProp->Struct && structProp->Struct->Name == NameString("Vector"))
++		{
++			const vec3& v = value.ToVector();
++			return std::round(v.x) == 0.0f && std::round(v.y) == 0.0f && std::round(v.z) == 0.0f;
++		}
++		if (structProp->Struct && structProp->Struct->Name == NameString("Rotator"))
++		{
++			const Rotator& r = value.ToRotator();
++			return (r.Pitch >> 8) == 0 && (r.Yaw >> 8) == 0 && (r.Roll >> 8) == 0;
++		}
++	}
++	return false;
++}
++
++bool NetClientWorld::TrySendFunction(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args)
++{
++	UActor* actor = UObject::TryCast<UActor>(instance);
++	bool debug = getenv("SURREAL_NETDEBUG") && func->Name.ToString().rfind("Server", 0) == 0 && reported.insert("why " + func->Name.ToString()).second;
++	if (!actor || actor->Role() >= NetRole_Authority)
++	{
++		if (debug) LogMessage("Net: " + func->Name.ToString() + " runs here, role " + std::to_string(actor ? (int)actor->Role() : -1));
++		return false;
++	}
++	auto channelIt = actorChannels.find(actor);
++	if (channelIt == actorChannels.end())
++	{
++		if (debug) LogMessage("Net: " + func->Name.ToString() + " runs here, no channel");
++		return false;
++	}
++
++	NetClassInfo* info = NetClassInfo::Get(actor->Class);
++	auto key = std::make_pair(actor->Class, func);
++	auto cached = functionRecords.find(key);
++	int recordIndex = -1;
++	if (cached != functionRecords.end())
++	{
++		recordIndex = cached->second;
++	}
++	else
++	{
++		const auto& records = info->Records();
++		for (size_t i = 0; i < records.size(); i++)
++		{
++			if (records[i].IsFunction && records[i].Field->Name == func->Name)
++			{
++				recordIndex = (int)i;
++				break;
++			}
++		}
++		functionRecords[key] = recordIndex;
++	}
++	if (recordIndex < 0)
++	{
++		if (debug) LogMessage("Net: " + func->Name.ToString() + " runs here, not replicated");
++		return false;
++	}
++
++	const NetRepRecord& record = info->Records()[recordIndex];
++	if (!NetClassInfo::EvalCondition(record, actor))
++	{
++		if (debug) LogMessage("Net: " + func->Name.ToString() + " runs here, condition false");
++		return false; // it runs on this side
++	}
++
++	// The declaring function defines the parameters (an override has the same ones).
++	UFunction* declared = static_cast<UFunction*>(record.Field);
++	BitWriter writer;
++	writer.WriteInt(recordIndex, (uint32_t)info->Records().size());
++	size_t argIndex = 0;
++	for (UField* field = declared->Children; field; field = field->Next)
++	{
++		UProperty* param = UObject::TryCast<UProperty>(field);
++		if (!param || !AnyFlags(param->PropFlags, PropertyFlags::Parm) || AnyFlags(param->PropFlags, PropertyFlags::ReturnParm))
++			continue;
++		bool present = argIndex < args.size();
++		if (UObject::TryCast<UBoolProperty>(param))
++		{
++			writer.WriteBit(present && args[argIndex].ToBool());
++		}
++		else if (!present || IsZeroValue(param, args[argIndex]))
++		{
++			writer.WriteBit(false);
++		}
++		else
++		{
++			writer.WriteBit(true);
++			if (!WriteValue(param, args[argIndex], writer))
++			{
++				if (reported.insert("send " + func->Name.ToString()).second)
++					LogMessage("Net: can't send " + func->Name.ToString() + "." + param->Name.ToString());
++				return true; // still don't run it here
++			}
++		}
++		argIndex++;
++	}
++
++	sentCounts[func->Name.ToString()]++;
++	if (SendBunch)
++		SendBunch(channelIt->second, writer, AnyFlags(declared->FuncFlags, FunctionFlags::NetReliable));
++	return true;
++}
++
++std::string NetClientWorld::SentSummary()
++{
++	std::string text;
++	for (auto& it : sentCounts)
++		text += it.first + "=" + std::to_string(it.second) + " ";
++	sentCounts.clear();
++	return text;
++}
+diff --git a/SurrealEngine/Net/NetClientWorld.h b/SurrealEngine/Net/NetClientWorld.h
+new file mode 100644
+index 0000000..6ff33d9
+--- /dev/null
++++ b/SurrealEngine/Net/NetClientWorld.h
+@@ -0,0 +1,92 @@
++#pragma once
++
++#include "BitStream.h"
++#include "Math/vec.h"
++#include "Package/NameString.h"
++#include "Utils/Array.h"
++#include <functional>
++#include <unordered_map>
++#include <cstdint>
++#include <map>
++#include <set>
++#include <string>
++#include <vector>
++
++class Package;
++class UObject;
++class UActor;
++class UClass;
++class UProperty;
++class UFunction;
++class NetClassInfo;
++class ExpressionValue;
++
++// One package of the server's USES list. Objects and names of all packages are numbered one after
++// the other, in USES order, with the counts of the generation the server announced.
++struct NetPackageMapEntry
++{
++	Package* Pkg = nullptr;
++	std::string Name;
++	uint32_t ObjectBase = 0;
++	uint32_t ObjectCount = 0;
++	uint32_t NameBase = 0;
++	uint32_t NameCount = 0;
++};
++
++// Client side of actor replication: creates the actors the server replicates, applies the
++// property updates and runs the functions the server calls on them. The wire format was worked
++// out from captures, see docs/multiplayer.md.
++class NetClientWorld
++{
++public:
++	NetClientWorld(std::vector<NetPackageMapEntry> packageMap);
++
++	void ChannelOpened(uint32_t channel, uint32_t objectIndex);
++	void ChannelClosed(uint32_t channel);
++	void ReceiveBunch(uint32_t channel, BitReader& reader);
++
++	// The pawn the server gave to this client (AutonomousProxy), once it has arrived.
++	UActor* GetLocalPawn() const { return localPawn; }
++
++	std::string ObjectName(uint32_t objectIndex);
++	UObject* ResolveObject(uint32_t objectIndex);
++
++	const std::vector<NetPackageMapEntry>& GetPackageMap() const { return packageMap; }
++
++	// Sends a call of a replicated function to the server when its replication condition says it
++	// runs there (ServerMove and friends, called by the game's own script). False: run it here.
++	std::string SentSummary();
++	bool TrySendFunction(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args);
++
++	// Set by the engine: queues a bunch for an actor channel.
++	std::function<void(uint32_t channel, const BitWriter& data, bool reliable)> SendBunch;
++
++private:
++	struct Channel
++	{
++		UObject* Object = nullptr;  // class to spawn, or the map actor
++		UActor* Actor = nullptr;
++		bool NeedsSpawn = false;
++		bool Broken = false;        // could not decode a bunch: ignore the rest of the channel
++	};
++
++	UActor* SpawnReplicatedActor(UClass* cls, const vec3& location);
++	bool ReadProperty(UActor* actor, NetClassInfo* info, BitReader& reader, std::string& error);
++	bool ReadValue(UProperty* prop, void* data, BitReader& reader, std::string& error);
++	bool CallFunction(UActor* actor, UFunction* func, BitReader& reader, std::string& error);
++	UObject* ReadObject(BitReader& reader);
++	NameString ReadName(BitReader& reader);
++	void AfterPropertyChange(UActor* actor, UProperty* prop);
++	bool WriteValue(UProperty* prop, const ExpressionValue& value, BitWriter& writer);
++	void WriteObject(UObject* obj, BitWriter& writer);
++
++	std::vector<NetPackageMapEntry> packageMap;
++	uint32_t objectCount = 0;
++	uint32_t nameCount = 0;
++	std::map<uint32_t, Channel> channels;
++	std::unordered_map<UActor*, uint32_t> actorChannels;
++	std::map<std::string, int> sentCounts;
++	std::map<std::pair<UClass*, UFunction*>, int> functionRecords; // -1: not replicated
++	UActor* localPawn = nullptr;
++	std::set<std::string> reported;
++};
+diff --git a/SurrealEngine/Net/NetConnection.cpp b/SurrealEngine/Net/NetConnection.cpp
+index 28e717f..ca63e77 100644
+--- a/SurrealEngine/Net/NetConnection.cpp
++++ b/SurrealEngine/Net/NetConnection.cpp
+@@ -77,6 +77,21 @@ void NetClientConnection::SendControl(const std::vector<std::string>& messages,
+ 	QueueReliable(std::move(bunch));
+ }
+ 
++void NetClientConnection::SendActorBunch(uint32_t channel, const BitWriter& data, bool reliable)
++{
++	if (state != State::Joined && state != State::Welcomed)
++		return;
++	NetBunch bunch;
++	bunch.ChIndex = channel;
++	bunch.ChType = ChType_Actor;
++	bunch.bReliable = reliable;
++	bunch.Data = data;
++	if (reliable)
++		QueueReliable(std::move(bunch));
++	else
++		sendQueue.push_back(std::move(bunch));
++}
++
+ void NetClientConnection::QueueReliable(NetBunch bunch)
+ {
+ 	ChannelState& ch = channels[bunch.ChIndex];
+diff --git a/SurrealEngine/Net/NetConnection.h b/SurrealEngine/Net/NetConnection.h
+index 30ed05d..5eaaeae 100644
+--- a/SurrealEngine/Net/NetConnection.h
++++ b/SurrealEngine/Net/NetConnection.h
+@@ -43,6 +43,9 @@ public:
+ 
+ 	void Join();
+ 
++	// Queues a bunch of data for an actor channel the server opened.
++	void SendActorBunch(uint32_t channel, const BitWriter& data, bool reliable);
++
+ 	State GetState() const { return state; }
+ 	const std::string& GetError() const { return error; }
+ 	const std::string& GetLevel() const { return welcomeLevel; }
+diff --git a/SurrealEngine/Net/Replication.cpp b/SurrealEngine/Net/Replication.cpp
+index 7a3812b..2b9113d 100644
+--- a/SurrealEngine/Net/Replication.cpp
++++ b/SurrealEngine/Net/Replication.cpp
+@@ -11,6 +11,7 @@
+ #include <memory>
+ #include <map>
+ #include <set>
++#include <algorithm>
+ #include <string>
+ 
+ NetClassInfo* NetClassInfo::Get(UClass* cls)
+@@ -27,6 +28,9 @@ NetClassInfo* NetClassInfo::Get(UClass* cls)
+ 
+ void NetClassInfo::Build(UClass* cls)
+ {
++	// Each class adds its own replicated fields after those of its base class, sorted by their
++	// position in the export table of the package (which is how UT 436 numbers them on the wire).
++	// A static array is a single record; the element index travels with the value.
+ 	std::map<std::string, int> functionByName; // lower case names
+ 	std::vector<UStruct*> chain;
+ 	for (UStruct* s = cls; s; s = s->BaseStruct)
+@@ -38,22 +42,13 @@ void NetClassInfo::Build(UClass* cls)
+ 		if (!declaring)
+ 			continue;
+ 
++		std::vector<UField*> fields;
+ 		for (UField* field = declaring->Children; field; field = field->Next)
+ 		{
+ 			if (UProperty* prop = UObject::TryCast<UProperty>(field))
+ 			{
+-				if (!AnyFlags(prop->PropFlags, PropertyFlags::Net))
+-					continue;
+-				firstIndex[prop] = (int)records.size();
+-				for (int i = 0; i < prop->ArrayDimension; i++)
+-				{
+-					NetRepRecord rec;
+-					rec.Field = prop;
+-					rec.DeclaringClass = declaring;
+-					rec.ConditionOffset = prop->ReplicationOffset;
+-					rec.ArrayIndex = i;
+-					records.push_back(rec);
+-				}
++				if (AnyFlags(prop->PropFlags, PropertyFlags::Net))
++					fields.push_back(prop);
+ 			}
+ 			else if (UFunction* func = UObject::TryCast<UFunction>(field))
+ 			{
+@@ -69,15 +64,31 @@ void NetClassInfo::Build(UClass* cls)
+ 					firstIndex[func] = inherited->second;
+ 					continue;
+ 				}
++				fields.push_back(func);
++			}
++		}
++
++		std::stable_sort(fields.begin(), fields.end(), [](UField* a, UField* b) { return a->exportIndex < b->exportIndex; });
++
++		for (UField* field : fields)
++		{
++			NetRepRecord rec;
++			rec.Field = field;
++			rec.DeclaringClass = declaring;
++			firstIndex[field] = (int)records.size();
++			if (UFunction* func = UObject::TryCast<UFunction>(field))
++			{
++				std::string key = func->Name.ToString();
++				for (char& c : key) c = (char)tolower((unsigned char)c);
+ 				functionByName[key] = (int)records.size();
+-				firstIndex[func] = (int)records.size();
+-				NetRepRecord rec;
+-				rec.Field = func;
+-				rec.DeclaringClass = declaring;
+ 				rec.ConditionOffset = func->ReplicationOffset;
+ 				rec.IsFunction = true;
+-				records.push_back(rec);
+ 			}
++			else
++			{
++				rec.ConditionOffset = static_cast<UProperty*>(field)->ReplicationOffset;
++			}
++			records.push_back(rec);
+ 		}
+ 	}
+ }
+diff --git a/SurrealEngine/Net/Replication.h b/SurrealEngine/Net/Replication.h
+index 71e7001..eecd826 100644
+--- a/SurrealEngine/Net/Replication.h
++++ b/SurrealEngine/Net/Replication.h
+@@ -12,10 +12,10 @@ class UActor;
+ 
+ // Replication data of a class, built from the replication blocks compiled into its script.
+ //
+-// Every replicated property element and replicated function gets a RepIndex. Indices are
+-// assigned walking the class hierarchy from the root (Object) down and, within a class, in
+-// field declaration order. This is what goes on the wire to name a property or a function in
+-// an actor bunch. (To verify against captures in stage 2, see docs/multiplayer.md.)
++// Every replicated property and replicated function gets a RepIndex, the number that names it
++// in an actor bunch. Walking the class hierarchy from the root down, each class adds its own
++// replicated fields sorted by their position in its package's export table. A static array is
++// one record (the element index is sent with the value). See docs/multiplayer.md.
+ struct NetRepRecord
+ {
+ 	UField* Field = nullptr;       // UProperty or UFunction
+diff --git a/SurrealEngine/Package/Package.h b/SurrealEngine/Package/Package.h
+index 8244a20..14fe8a8 100644
+--- a/SurrealEngine/Package/Package.h
++++ b/SurrealEngine/Package/Package.h
+@@ -45,6 +45,7 @@ public:
+ 
+ 	std::string GetExportName(int objref);
+ 	int GetExportCount() const { return (int)ExportTable.size(); }
++	int GetNameCount() const { return (int)NameTable.size(); }
+ 
+ 	template<class T> Array<T*> GetAllObjects();
+ 
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor.cpp b/SurrealEngine/Packages/Engine/Actors/UActor.cpp
+index 0af59a4..25ba20f 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/UActor.cpp
+@@ -1,466 +1,475 @@
+-
+-#include "Precomp.h"
+-#include "UActor.h"
+-#include "Packages/Core/UClass.h"
+-#include "Packages/Engine/UViewport.h"
+-#include "Packages/Engine/Actors/USpawnNotify.h"
+-#include "Packages/Engine/Actors/Info/ULevelInfo.h"
+-#include "Packages/Engine/Actors/Info/UGameInfo.h"
+-#include "Packages/Engine/Actors/Pawn/UPlayerPawn.h"
+-#include "Packages/Engine/Resources/Level/ULevel.h"
+-#include "Packages/Engine/Resources/Level/UModel.h"
+-#include "Packages/Engine/Subsystems/USurrealAudioDevice.h"
+-#include "Utils/Logger.h"
+-#include "Engine.h"
+-#include "VM/ScriptCall.h"
+-#include "VM/Frame.h"
+-
+-UActor* UActor::Spawn(UClass* SpawnClass, std::optional<UActor*> SpawnOwner, std::optional<NameString> SpawnTag, std::optional<vec3> SpawnLocation, std::optional<Rotator> SpawnRotation)
+-{
+-	if (!SpawnClass || SpawnClass->ClsFlags & ClassFlags::Abstract)
+-	{
+-		LogMessage("Could not spawn class: " + (SpawnClass ? SpawnClass->Name.ToString() : std::string("null")));
+-		return nullptr;
+-	}
+-
+-	vec3 location = SpawnLocation ? *SpawnLocation : Location();
+-	Rotator rotation = SpawnRotation ? *SpawnRotation : Rotation();
+-
+-	float radius = SpawnClass->GetDefaultObject<UActor>()->CollisionRadius();
+-	float height = SpawnClass->GetDefaultObject<UActor>()->CollisionHeight();
+-	bool bCollideWorld = SpawnClass->GetDefaultObject<UActor>()->bCollideWorld();
+-	bool bCollideWhenPlacing = SpawnClass->GetDefaultObject<UActor>()->bCollideWhenPlacing();
+-	if (bCollideWorld || bCollideWhenPlacing)
+-	{
+-		auto result = CheckLocation(location, radius, height, bCollideWorld || bCollideWhenPlacing);
+-		if (!result.first)
+-		{
+-			LogMessage("Could not find usable location when trying to spawn: " + SpawnClass->Name.ToString());
+-			return nullptr;
+-		}
+-		location = result.second;
+-	}
+-
+-	// To do: package needs to be grabbed from outer, or the "transient package" if it is None, a virtual package for runtime objects
+-	// To do: find unique new name in the package
+-	static std::map<NameString, int> nextIndex;
+-	NameString name = SpawnClass->Name.ToString() + std::to_string(nextIndex[SpawnClass->Name]++);
+-	UActor* actor = UObject::Cast<UActor>(engine->LevelPackage->NewObject(name, UObject::Cast<UClass>(SpawnClass), ObjectFlags::Transient, true));
+-
+-	actor->Outer() = XLevel()->Outer();
+-	actor->XLevel() = XLevel();
+-	actor->Level() = Level();
+-	actor->Tag() = (SpawnTag && !SpawnTag->IsNone()) ? *SpawnTag : SpawnClass->Name;
+-	actor->bTicked() = bTicked(); // To do: should it tick in the same world tick it was spawned in or wait until the next one?
+-	actor->Instigator() = Instigator();
+-	actor->Brush() = nullptr;
+-	actor->Location() = location;
+-	actor->OldLocation() = location;
+-	actor->Rotation() = rotation;
+-	actor->Region().Zone = actor->Level();
+-	actor->Index = (int)XLevel()->Actors.size();
+-	XLevel()->Actors.push_back(actor);
+-	XLevel()->Collision.AddToCollision(actor);
+-
+-	actor->SetOwner(SpawnOwner.has_value() && SpawnOwner.value() ? *SpawnOwner : nullptr);
+-
+-	if (Level()->bBegunPlay())
+-	{
+-		CallEvent(actor, EventName::Spawned);
+-		CallEvent(actor, EventName::PreBeginPlay);
+-		CallEvent(actor, EventName::BeginPlay);
+-
+-		if (actor->bDeleteMe())
+-		{
+-			//LogMessage("Object destroyed itself during Spawn!");
+-			return nullptr;
+-		}
+-
+-		// To do: we need to call EventName::EncroachingOn events here?
+-
+-		actor->InitActorZone();
+-
+-		CallEvent(actor, EventName::PostBeginPlay);
+-		CallEvent(actor, EventName::SetInitialState);
+-		if (engine->LaunchInfo.IsDeusEx())
+-			CallEvent(actor, "PostPostBeginPlay");
+-
+-		actor->InitBase();
+-
+-		if (engine->LaunchInfo.ue1Version >= 400)
+-		{
+-			static bool spawnNotificationLocked = false;
+-			if (!spawnNotificationLocked)
+-			{
+-				struct NotificationLockGuard
+-				{
+-					NotificationLockGuard() { spawnNotificationLocked = true; }
+-					~NotificationLockGuard() { spawnNotificationLocked = false; }
+-				} lockGuard;
+-
+-				for (USpawnNotify* notifyObj = Level()->SpawnNotify(); notifyObj != nullptr; notifyObj = notifyObj->Next())
+-				{
+-					UClass* cls = notifyObj->ActorClass();
+-					if (cls && actor->IsA(cls->Name))
+-						actor = UObject::Cast<UGameInfo>(CallEvent(notifyObj, EventName::SpawnNotification, { ExpressionValue::ObjectValue(actor) }).ToObject());
+-				}
+-			}
+-		}
+-	}
+-
+-	return actor;
+-}
+-
+-bool UActor::Destroy()
+-{
+-	//engine->LogMessage("UActor.Destroy(" + Class->FriendlyName.ToString() + ")");
+-
+-	if (bStatic() || bNoDelete())
+-		return false;
+-	if (bDeleteMe())
+-		return true;
+-
+-	bDeleteMe() = true;
+-
+-	//GotoState({}, {}); // What should happen to function calls after Destroy() has been called? Razor2 calls SetRoll afterwards!
+-	SetBase(nullptr, true);
+-
+-	engine->audiodev->ActorDestroyed(this);
+-
+-	ULevel* level = XLevel();
+-
+-	RemoveFromBspNode();
+-	level->Collision.RemoveFromCollision(this);
+-
+-	CallEvent(this, EventName::Destroyed);
+-
+-	if (engine->LaunchInfo.IsUnrealTournament_469())
+-	{
+-		for (const auto actor : Touching_UT469())
+-			if (actor)
+-				UnTouch(actor);
+-	}
+-	else
+-	{
+-		for (const auto actor : Touching())
+-			if (actor)
+-				UnTouch(actor);
+-	}
+-
+-
+-	SetOwner(nullptr);
+-
+-	while (!ChildActors.empty())
+-	{
+-		ChildActors.back()->SetOwner(nullptr);
+-	}
+-	while (!BasedActors.empty())
+-	{
+-		BasedActors.back()->SetBase(nullptr, true);
+-	}
+-
+-	if (Index == -1)
+-		throw std::runtime_error("Actor index was never set!");
+-	level->Actors[Index] = nullptr;
+-
+-	engine->ActorDestroyed(this);
+-
+-	return true;
+-}
+-
+-void UActor::Tick(float elapsed)
+-{
+-	if (engine->LaunchInfo.IsDeusEx())
+-	{
+-		DistanceFromPlayer() = length(engine->viewport->Actor()->Location() - Location());
+-		AICheckStartedEvents();
+-	}
+-
+-	TickAnimation(elapsed);
+-	if (engine->LaunchInfo.IsDeusEx())
+-		TickBlendAnimation(elapsed);
+-
+-	if (Role() >= ROLE_SimulatedProxy && IsEventEnabled(EventName::Tick))
+-	{
+-		CallEvent(this, EventName::Tick, { ExpressionValue::FloatValue(elapsed) });
+-	}
+-
+-	if (StateFrame)
+-	{
+-		LatentRunState latentState = StateFrame->GetLatentState();
+-		if (latentState == LatentRunState::Sleep)
+-		{
+-			SleepTimeLeft = std::max(SleepTimeLeft - elapsed, 0.0f);
+-			if (SleepTimeLeft == 0.0f)
+-				StateFrame->SetLatentState(LatentRunState::Continue);
+-		}
+-		else if (latentState == LatentRunState::FinishInterpolation)
+-		{
+-			if (!bInterpolating())
+-				StateFrame->SetLatentState(LatentRunState::Continue);
+-		}
+-
+-		if (Role() >= ROLE_SimulatedProxy && StateFrame->GetLatentState() == LatentRunState::Continue)
+-		{
+-			StateFrame->Tick();
+-		}
+-	}
+-
+-	TickPhysics(elapsed);
+-
+-	if (TimerRate() > 0.0f) // Role() == ROLE_Authority && RemoteRole() == ROLE_AutonomousProxy
+-	{
+-		TimerCounter() += elapsed;
+-		while (TimerRate() > 0.0f && TimerCounter() > TimerRate())
+-		{
+-			TimerCounter() -= TimerRate();
+-			if (!bTimerLoop())
+-				TimerRate() = 0.0f;
+-			CallEvent(this, EventName::Timer);
+-		}
+-	}
+-}
+-
+-bool UActor::Move(const vec3& delta)
+-{
+-	return TryMove(delta).Fraction == 1.0f;
+-}
+-
+-bool UActor::MoveSmooth(const vec3& delta)
+-{
+-	CollisionHit hit = TryMoveSmooth(delta);
+-	return hit.Fraction != 1.0f;
+-}
+-
+-void UActor::MakeNoise(float loudness)
+-{
+-	UPawn* noisePawn = UObject::Cast<UPawn>(Instigator());
+-
+-	if (!noisePawn || Level()->NetMode() == NM_Client)
+-		return;
+-
+-	float currentTime = Level()->TimeSeconds();
+-	vec3 delta1 = noisePawn->noise1spot() - Location();
+-	vec3 delta2 = noisePawn->noise2spot() - Location();
+-	if ((noisePawn->noise1time() > currentTime - 0.2f && dot(delta1, delta1) < 2500.0f && noisePawn->noise1loudness() >= 0.9f * loudness) ||
+-		(noisePawn->noise2time() > currentTime - 0.2f && dot(delta2, delta2) < 2500.0f && noisePawn->noise2loudness() >= 0.9f * loudness))
+-	{
+-		return;
+-	}
+-
+-	if (noisePawn->noise1time() < currentTime - 0.18f)
+-	{
+-		noisePawn->noise1time() = currentTime;
+-		noisePawn->noise1spot() = Location();
+-		noisePawn->noise1loudness() = loudness;
+-	}
+-	else if (noisePawn->noise2time() < currentTime - 0.18f)
+-	{
+-		noisePawn->noise2time() = currentTime;
+-		noisePawn->noise2spot() = Location();
+-		noisePawn->noise2loudness() = loudness;
+-	}
+-	else if (dot(delta1, delta1) < 2500.0f)
+-	{
+-		noisePawn->noise1time() = currentTime;
+-		noisePawn->noise1spot() = Location();
+-		noisePawn->noise1loudness() = loudness;
+-	}
+-	else if (noisePawn->noise2loudness() <= loudness)
+-	{
+-		noisePawn->noise2time() = currentTime;
+-		noisePawn->noise2spot() = Location();
+-		noisePawn->noise2loudness() = loudness;
+-	}
+-
+-	for (UPawn* pawn = Level()->PawnList(); pawn != nullptr; pawn = pawn->nextPawn())
+-	{
+-		if (pawn != noisePawn && pawn->CanHearNoise(this, loudness))
+-		{
+-			CallEvent(pawn, EventName::HearNoise, { ExpressionValue::FloatValue(loudness), ExpressionValue::ObjectValue(this) });
+-		}
+-	}
+-}
+-
+-bool UActor::PlayerCanSeeMe()
+-{
+-	for (UPawn* pawn = Level()->PawnList(); pawn != nullptr; pawn = pawn->nextPawn())
+-	{
+-		if (pawn == this)
+-			continue;
+-
+-		vec3 L = Location() - pawn->Location();
+-		float dist2 = dot(L, L);
+-
+-		// Too far away
+-		if (dist2 > 500 * 500)
+-			continue;
+-
+-		// Without behind view the pawn can only see in a 75 degree cone in front of them
+-		if (!pawn->bBehindView())
+-		{
+-			vec3 viewDirection = Coords::Rotation(pawn->ViewRotation()).XAxis;
+-			if (dot(viewDirection, L) < 0.2588190451f * dist2)
+-				continue;
+-		}
+-
+-		// Try check for line of sight
+-		vec3 eyePos = pawn->Location();
+-		eyePos.z += pawn->BaseEyeHeight();
+-		if (pawn->FastTrace(Location(), eyePos))
+-			return true;
+-	}
+-	return false;
+-}
+-
+-UTexture* UActor::CreateTextureFromScreenShot(UViewport* vport)
+-{
+-	LogUnimplemented("Actor.CreateTextureFromScreenShot");
+-	return nullptr;
+-}
+-
+-UTexture* UActor::CreateTextureFromBMP(const std::string& name, const std::string& filename)
+-{
+-	LogUnimplemented("Actor.CreateTextureFromBMP");
+-	return nullptr;
+-}
+-
+-bool UActor::SaveObjectAsFile(const std::string& dir, UObject* object)
+-{
+-	LogUnimplemented("Actor.SaveObjectAsFile");
+-	return false;
+-}
+-
+-bool UActor::LoadObjectAsFile(const std::string& dir, UObject* object)
+-{
+-	LogUnimplemented("Actor.LoadObjectAsFile");
+-	return false;
+-}
+-
+-bool UActor::SaveGameSaveInfo(const std::string& dir, UObject* object)
+-{
+-	LogUnimplemented("Actor.SaveGameSaveInfo");
+-	return false;
+-}
+-
+-bool UActor::LoadGameSaveInfo(const std::string& dir, UObject* object)
+-{
+-	LogUnimplemented("Actor.LoadGameSaveInfo");
+-	return false;
+-}
+-
+-bool UActor::IsOSVer2kOrXP()
+-{
+-	return true;
+-}
+-
+-void UActor::AIClearEvent(const NameString& eventName)
+-{
+-	for (auto it = AI.Events.begin(); it != AI.Events.end();)
+-	{
+-		const StartedAIEvent& e = *it;
+-		if (e.Name == eventName)
+-		{
+-			it = AI.Events.erase(it);
+-			break;
+-		}
+-		else
+-		{
+-			++it;
+-		}
+-	}
+-}
+-
+-void UActor::AIClearEventCallback(const NameString& eventName)
+-{
+-	for (auto it = AI.Callbacks.begin(); it != AI.Callbacks.end(); ++it)
+-	{
+-		const AICallback& cb = *it;
+-		if (cb.Name == eventName)
+-		{
+-			AI.Callbacks.erase(it);
+-			break;
+-		}
+-	}
+-}
+-
+-void UActor::AISetEventCallback(const NameString& eventName, const NameString& callback, std::optional<NameString> scoreCallback, std::optional<bool> bCheckVisibility, std::optional<bool> bCheckDir, std::optional<bool> bCheckCylinder, std::optional<bool> bCheckLOS)
+-{
+-	AIClearEventCallback(eventName);
+-
+-	AICallback cb;
+-	cb.Name = eventName;
+-	cb.Callback = callback;
+-	cb.ScoreCallback = scoreCallback;
+-	cb.bCheckVisibility = bCheckVisibility;
+-	cb.bCheckDir = bCheckDir;
+-	cb.bCheckCylinder = bCheckCylinder;
+-	cb.bCheckLOS = bCheckLOS;
+-	AI.Callbacks.push_back(std::move(cb));
+-}
+-
+-void UActor::AIStartEvent(const NameString& eventName, EAIEventType eventType, std::optional<float> Value, std::optional<float> Radius)
+-{
+-	for (auto it = AI.Events.begin(); it != AI.Events.end(); ++it)
+-	{
+-		StartedAIEvent& e = *it;
+-		if (e.Name == eventName && e.Type == eventType)
+-		{
+-			e.Value = Value;
+-			e.Radius = Radius;
+-			return;
+-		}
+-	}
+-
+-	StartedAIEvent e;
+-	e.Name = eventName;
+-	e.Type = eventType;
+-	e.Value = Value;
+-	e.Radius = Radius;
+-	AI.Events.push_back(std::move(e));
+-}
+-
+-void UActor::AIEndEvent(const NameString& eventName, EAIEventType eventType)
+-{
+-	for (auto it = AI.Events.begin(); it != AI.Events.end(); ++it)
+-	{
+-		const StartedAIEvent& e = *it;
+-		if (e.Name == eventName && e.Type == eventType)
+-		{
+-			AI.Events.erase(it);
+-			break;
+-		}
+-	}
+-}
+-
+-void UActor::AICheckStartedEvents()
+-{
+-	for (auto& e : AI.Events)
+-	{
+-		// To do: find actors in radius, calculate a score for each and then use the score callback to filter
+-		// check if best actor changes and send event to new actor if so?
+-		// what is the difference between visual and audio event types?
+-	}
+-}
+-
+-void UActor::AISendEvent(const NameString& eventName, EAIEventType eventType, std::optional<float> Value, std::optional<float> Radius)
+-{
+-	// To do: find actors in radius, calculate a score for each and then use the score callback to filter
+-	// call the callback for the actor with the highest score
+-	// what is the difference between visual and audio event types?
+-	LogUnimplemented("Actor.AISendEvent");
+-}
+-
+-float UActor::AIVisibility(std::optional<bool> bIncludeVelocity)
+-{
+-	// Only used for debugging
+-	LogUnimplemented("Actor.AIVisibility");
+-	return 0.0f;
+-}
+-
+-float UActor::AIGetLightLevel(const vec3& Location)
+-{
+-	// Unused by script
+-	LogUnimplemented("Actor.AIGetLightLevel");
+-	return 1.0f;
+-}
++
++#include "Precomp.h"
++#include "UActor.h"
++#include "Packages/Core/UClass.h"
++#include "Packages/Engine/UViewport.h"
++#include "Packages/Engine/Actors/USpawnNotify.h"
++#include "Packages/Engine/Actors/Info/ULevelInfo.h"
++#include "Packages/Engine/Actors/Info/UGameInfo.h"
++#include "Packages/Engine/Actors/Pawn/UPlayerPawn.h"
++#include "Packages/Engine/Resources/Level/ULevel.h"
++#include "Packages/Engine/Resources/Level/UModel.h"
++#include "Packages/Engine/Subsystems/USurrealAudioDevice.h"
++#include "Utils/Logger.h"
++#include "Engine.h"
++#include "VM/ScriptCall.h"
++#include "VM/Frame.h"
++
++UActor* UActor::Spawn(UClass* SpawnClass, std::optional<UActor*> SpawnOwner, std::optional<NameString> SpawnTag, std::optional<vec3> SpawnLocation, std::optional<Rotator> SpawnRotation)
++{
++	if (!SpawnClass || SpawnClass->ClsFlags & ClassFlags::Abstract)
++	{
++		LogMessage("Could not spawn class: " + (SpawnClass ? SpawnClass->Name.ToString() : std::string("null")));
++		return nullptr;
++	}
++
++	vec3 location = SpawnLocation ? *SpawnLocation : Location();
++	Rotator rotation = SpawnRotation ? *SpawnRotation : Rotation();
++
++	float radius = SpawnClass->GetDefaultObject<UActor>()->CollisionRadius();
++	float height = SpawnClass->GetDefaultObject<UActor>()->CollisionHeight();
++	bool bCollideWorld = SpawnClass->GetDefaultObject<UActor>()->bCollideWorld();
++	bool bCollideWhenPlacing = SpawnClass->GetDefaultObject<UActor>()->bCollideWhenPlacing();
++	if (bCollideWorld || bCollideWhenPlacing)
++	{
++		auto result = CheckLocation(location, radius, height, bCollideWorld || bCollideWhenPlacing);
++		if (!result.first)
++		{
++			LogMessage("Could not find usable location when trying to spawn: " + SpawnClass->Name.ToString());
++			return nullptr;
++		}
++		location = result.second;
++	}
++
++	// To do: package needs to be grabbed from outer, or the "transient package" if it is None, a virtual package for runtime objects
++	// To do: find unique new name in the package
++	static std::map<NameString, int> nextIndex;
++	NameString name = SpawnClass->Name.ToString() + std::to_string(nextIndex[SpawnClass->Name]++);
++	UActor* actor = UObject::Cast<UActor>(engine->LevelPackage->NewObject(name, UObject::Cast<UClass>(SpawnClass), ObjectFlags::Transient, true));
++
++	actor->Outer() = XLevel()->Outer();
++	actor->XLevel() = XLevel();
++	actor->Level() = Level();
++	actor->Tag() = (SpawnTag && !SpawnTag->IsNone()) ? *SpawnTag : SpawnClass->Name;
++	actor->bTicked() = bTicked(); // To do: should it tick in the same world tick it was spawned in or wait until the next one?
++	actor->Instigator() = Instigator();
++	actor->Brush() = nullptr;
++	actor->Location() = location;
++	actor->OldLocation() = location;
++	actor->Rotation() = rotation;
++	actor->Region().Zone = actor->Level();
++	actor->Index = (int)XLevel()->Actors.size();
++	XLevel()->Actors.push_back(actor);
++	XLevel()->Collision.AddToCollision(actor);
++
++	actor->SetOwner(SpawnOwner.has_value() && SpawnOwner.value() ? *SpawnOwner : nullptr);
++
++	if (Level()->bBegunPlay())
++	{
++		CallEvent(actor, EventName::Spawned);
++		CallEvent(actor, EventName::PreBeginPlay);
++		CallEvent(actor, EventName::BeginPlay);
++
++		if (actor->bDeleteMe())
++		{
++			//LogMessage("Object destroyed itself during Spawn!");
++			return nullptr;
++		}
++
++		// To do: we need to call EventName::EncroachingOn events here?
++
++		actor->InitActorZone();
++
++		CallEvent(actor, EventName::PostBeginPlay);
++		CallEvent(actor, EventName::SetInitialState);
++		if (engine->LaunchInfo.IsDeusEx())
++			CallEvent(actor, "PostPostBeginPlay");
++
++		actor->InitBase();
++
++		if (engine->LaunchInfo.ue1Version >= 400)
++		{
++			static bool spawnNotificationLocked = false;
++			if (!spawnNotificationLocked)
++			{
++				struct NotificationLockGuard
++				{
++					NotificationLockGuard() { spawnNotificationLocked = true; }
++					~NotificationLockGuard() { spawnNotificationLocked = false; }
++				} lockGuard;
++
++				for (USpawnNotify* notifyObj = Level()->SpawnNotify(); notifyObj != nullptr; notifyObj = notifyObj->Next())
++				{
++					UClass* cls = notifyObj->ActorClass();
++					if (cls && actor->IsA(cls->Name))
++						actor = UObject::Cast<UGameInfo>(CallEvent(notifyObj, EventName::SpawnNotification, { ExpressionValue::ObjectValue(actor) }).ToObject());
++				}
++			}
++		}
++	}
++
++	return actor;
++}
++
++bool UActor::Destroy()
++{
++	//engine->LogMessage("UActor.Destroy(" + Class->FriendlyName.ToString() + ")");
++
++	if (bStatic() || bNoDelete())
++		return false;
++	if (bDeleteMe())
++		return true;
++
++	bDeleteMe() = true;
++
++	//GotoState({}, {}); // What should happen to function calls after Destroy() has been called? Razor2 calls SetRoll afterwards!
++	SetBase(nullptr, true);
++
++	engine->audiodev->ActorDestroyed(this);
++
++	ULevel* level = XLevel();
++
++	RemoveFromBspNode();
++	level->Collision.RemoveFromCollision(this);
++
++	CallEvent(this, EventName::Destroyed);
++
++	if (engine->LaunchInfo.IsUnrealTournament_469())
++	{
++		for (const auto actor : Touching_UT469())
++			if (actor)
++				UnTouch(actor);
++	}
++	else
++	{
++		for (const auto actor : Touching())
++			if (actor)
++				UnTouch(actor);
++	}
++
++
++	SetOwner(nullptr);
++
++	while (!ChildActors.empty())
++	{
++		ChildActors.back()->SetOwner(nullptr);
++	}
++	while (!BasedActors.empty())
++	{
++		BasedActors.back()->SetBase(nullptr, true);
++	}
++
++	if (Index == -1)
++		throw std::runtime_error("Actor index was never set!");
++	level->Actors[Index] = nullptr;
++
++	engine->ActorDestroyed(this);
++
++	return true;
++}
++
++void UActor::Tick(float elapsed)
++{
++	if (engine->LaunchInfo.IsDeusEx())
++	{
++		DistanceFromPlayer() = length(engine->viewport->Actor()->Location() - Location());
++		AICheckStartedEvents();
++	}
++
++	TickAnimation(elapsed);
++	if (engine->LaunchInfo.IsDeusEx())
++		TickBlendAnimation(elapsed);
++
++	if (Role() >= ROLE_SimulatedProxy && IsEventEnabled(EventName::Tick))
++	{
++		CallEvent(this, EventName::Tick, { ExpressionValue::FloatValue(elapsed) });
++	}
++
++	if (StateFrame)
++	{
++		LatentRunState latentState = StateFrame->GetLatentState();
++		if (latentState == LatentRunState::Sleep)
++		{
++			SleepTimeLeft = std::max(SleepTimeLeft - elapsed, 0.0f);
++			if (SleepTimeLeft == 0.0f)
++				StateFrame->SetLatentState(LatentRunState::Continue);
++		}
++		else if (latentState == LatentRunState::FinishInterpolation)
++		{
++			if (!bInterpolating())
++				StateFrame->SetLatentState(LatentRunState::Continue);
++		}
++
++		if (Role() >= ROLE_SimulatedProxy && StateFrame->GetLatentState() == LatentRunState::Continue && CanRunStateCode())
++		{
++			StateFrame->Tick();
++		}
++	}
++
++	TickPhysics(elapsed);
++
++	if (TimerRate() > 0.0f) // Role() == ROLE_Authority && RemoteRole() == ROLE_AutonomousProxy
++	{
++		TimerCounter() += elapsed;
++		while (TimerRate() > 0.0f && TimerCounter() > TimerRate())
++		{
++			TimerCounter() -= TimerRate();
++			if (!bTimerLoop())
++				TimerRate() = 0.0f;
++			CallEvent(this, EventName::Timer);
++		}
++	}
++}
++
++bool UActor::Move(const vec3& delta)
++{
++	return TryMove(delta).Fraction == 1.0f;
++}
++
++bool UActor::MoveSmooth(const vec3& delta)
++{
++	CollisionHit hit = TryMoveSmooth(delta);
++	return hit.Fraction != 1.0f;
++}
++
++void UActor::MakeNoise(float loudness)
++{
++	UPawn* noisePawn = UObject::Cast<UPawn>(Instigator());
++
++	if (!noisePawn || Level()->NetMode() == NM_Client)
++		return;
++
++	float currentTime = Level()->TimeSeconds();
++	vec3 delta1 = noisePawn->noise1spot() - Location();
++	vec3 delta2 = noisePawn->noise2spot() - Location();
++	if ((noisePawn->noise1time() > currentTime - 0.2f && dot(delta1, delta1) < 2500.0f && noisePawn->noise1loudness() >= 0.9f * loudness) ||
++		(noisePawn->noise2time() > currentTime - 0.2f && dot(delta2, delta2) < 2500.0f && noisePawn->noise2loudness() >= 0.9f * loudness))
++	{
++		return;
++	}
++
++	if (noisePawn->noise1time() < currentTime - 0.18f)
++	{
++		noisePawn->noise1time() = currentTime;
++		noisePawn->noise1spot() = Location();
++		noisePawn->noise1loudness() = loudness;
++	}
++	else if (noisePawn->noise2time() < currentTime - 0.18f)
++	{
++		noisePawn->noise2time() = currentTime;
++		noisePawn->noise2spot() = Location();
++		noisePawn->noise2loudness() = loudness;
++	}
++	else if (dot(delta1, delta1) < 2500.0f)
++	{
++		noisePawn->noise1time() = currentTime;
++		noisePawn->noise1spot() = Location();
++		noisePawn->noise1loudness() = loudness;
++	}
++	else if (noisePawn->noise2loudness() <= loudness)
++	{
++		noisePawn->noise2time() = currentTime;
++		noisePawn->noise2spot() = Location();
++		noisePawn->noise2loudness() = loudness;
++	}
++
++	for (UPawn* pawn = Level()->PawnList(); pawn != nullptr; pawn = pawn->nextPawn())
++	{
++		if (pawn != noisePawn && pawn->CanHearNoise(this, loudness))
++		{
++			CallEvent(pawn, EventName::HearNoise, { ExpressionValue::FloatValue(loudness), ExpressionValue::ObjectValue(this) });
++		}
++	}
++}
++
++bool UActor::PlayerCanSeeMe()
++{
++	for (UPawn* pawn = Level()->PawnList(); pawn != nullptr; pawn = pawn->nextPawn())
++	{
++		if (pawn == this)
++			continue;
++
++		vec3 L = Location() - pawn->Location();
++		float dist2 = dot(L, L);
++
++		// Too far away
++		if (dist2 > 500 * 500)
++			continue;
++
++		// Without behind view the pawn can only see in a 75 degree cone in front of them
++		if (!pawn->bBehindView())
++		{
++			vec3 viewDirection = Coords::Rotation(pawn->ViewRotation()).XAxis;
++			if (dot(viewDirection, L) < 0.2588190451f * dist2)
++				continue;
++		}
++
++		// Try check for line of sight
++		vec3 eyePos = pawn->Location();
++		eyePos.z += pawn->BaseEyeHeight();
++		if (pawn->FastTrace(Location(), eyePos))
++			return true;
++	}
++	return false;
++}
++
++UTexture* UActor::CreateTextureFromScreenShot(UViewport* vport)
++{
++	LogUnimplemented("Actor.CreateTextureFromScreenShot");
++	return nullptr;
++}
++
++UTexture* UActor::CreateTextureFromBMP(const std::string& name, const std::string& filename)
++{
++	LogUnimplemented("Actor.CreateTextureFromBMP");
++	return nullptr;
++}
++
++bool UActor::SaveObjectAsFile(const std::string& dir, UObject* object)
++{
++	LogUnimplemented("Actor.SaveObjectAsFile");
++	return false;
++}
++
++bool UActor::LoadObjectAsFile(const std::string& dir, UObject* object)
++{
++	LogUnimplemented("Actor.LoadObjectAsFile");
++	return false;
++}
++
++bool UActor::SaveGameSaveInfo(const std::string& dir, UObject* object)
++{
++	LogUnimplemented("Actor.SaveGameSaveInfo");
++	return false;
++}
++
++bool UActor::LoadGameSaveInfo(const std::string& dir, UObject* object)
++{
++	LogUnimplemented("Actor.LoadGameSaveInfo");
++	return false;
++}
++
++bool UActor::IsOSVer2kOrXP()
++{
++	return true;
++}
++
++void UActor::AIClearEvent(const NameString& eventName)
++{
++	for (auto it = AI.Events.begin(); it != AI.Events.end();)
++	{
++		const StartedAIEvent& e = *it;
++		if (e.Name == eventName)
++		{
++			it = AI.Events.erase(it);
++			break;
++		}
++		else
++		{
++			++it;
++		}
++	}
++}
++
++void UActor::AIClearEventCallback(const NameString& eventName)
++{
++	for (auto it = AI.Callbacks.begin(); it != AI.Callbacks.end(); ++it)
++	{
++		const AICallback& cb = *it;
++		if (cb.Name == eventName)
++		{
++			AI.Callbacks.erase(it);
++			break;
++		}
++	}
++}
++
++void UActor::AISetEventCallback(const NameString& eventName, const NameString& callback, std::optional<NameString> scoreCallback, std::optional<bool> bCheckVisibility, std::optional<bool> bCheckDir, std::optional<bool> bCheckCylinder, std::optional<bool> bCheckLOS)
++{
++	AIClearEventCallback(eventName);
++
++	AICallback cb;
++	cb.Name = eventName;
++	cb.Callback = callback;
++	cb.ScoreCallback = scoreCallback;
++	cb.bCheckVisibility = bCheckVisibility;
++	cb.bCheckDir = bCheckDir;
++	cb.bCheckCylinder = bCheckCylinder;
++	cb.bCheckLOS = bCheckLOS;
++	AI.Callbacks.push_back(std::move(cb));
++}
++
++void UActor::AIStartEvent(const NameString& eventName, EAIEventType eventType, std::optional<float> Value, std::optional<float> Radius)
++{
++	for (auto it = AI.Events.begin(); it != AI.Events.end(); ++it)
++	{
++		StartedAIEvent& e = *it;
++		if (e.Name == eventName && e.Type == eventType)
++		{
++			e.Value = Value;
++			e.Radius = Radius;
++			return;
++		}
++	}
++
++	StartedAIEvent e;
++	e.Name = eventName;
++	e.Type = eventType;
++	e.Value = Value;
++	e.Radius = Radius;
++	AI.Events.push_back(std::move(e));
++}
++
++void UActor::AIEndEvent(const NameString& eventName, EAIEventType eventType)
++{
++	for (auto it = AI.Events.begin(); it != AI.Events.end(); ++it)
++	{
++		const StartedAIEvent& e = *it;
++		if (e.Name == eventName && e.Type == eventType)
++		{
++			AI.Events.erase(it);
++			break;
++		}
++	}
++}
++
++void UActor::AICheckStartedEvents()
++{
++	for (auto& e : AI.Events)
++	{
++		// To do: find actors in radius, calculate a score for each and then use the score callback to filter
++		// check if best actor changes and send event to new actor if so?
++		// what is the difference between visual and audio event types?
++	}
++}
++
++void UActor::AISendEvent(const NameString& eventName, EAIEventType eventType, std::optional<float> Value, std::optional<float> Radius)
++{
++	// To do: find actors in radius, calculate a score for each and then use the score callback to filter
++	// call the callback for the actor with the highest score
++	// what is the difference between visual and audio event types?
++	LogUnimplemented("Actor.AISendEvent");
++}
++
++float UActor::AIVisibility(std::optional<bool> bIncludeVelocity)
++{
++	// Only used for debugging
++	LogUnimplemented("Actor.AIVisibility");
++	return 0.0f;
++}
++
++float UActor::AIGetLightLevel(const vec3& Location)
++{
++	// Unused by script
++	LogUnimplemented("Actor.AIGetLightLevel");
++	return 1.0f;
++}
++
++// On a network client the state code of an actor that only simulates runs if the state is simulated.
++bool UActor::CanRunStateCode()
++{
++	if (!engine->NetClientMode || Role() >= ROLE_AutonomousProxy || !StateFrame)
++		return true;
++	UState* state = UObject::TryCast<UState>(StateFrame->GetFunc());
++	return state && AnyFlags(state->StateFlags, ScriptStateFlags::Simulated);
++}
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor.h b/SurrealEngine/Packages/Engine/Actors/UActor.h
+index 69b09de..5549959 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor.h
++++ b/SurrealEngine/Packages/Engine/Actors/UActor.h
+@@ -381,6 +381,7 @@ public:
+ 
+ 	UActor* Spawn(UClass* SpawnClass, std::optional<UActor*> SpawnOwner, std::optional<NameString> SpawnTag, std::optional<vec3> SpawnLocation, std::optional<Rotator> SpawnRotation);
+ 	bool Destroy();
++	bool CanRunStateCode();
+ 	void InitBase();
+ 
+ 	void SetBase(UActor* newBase, bool sendBaseChangeEvent);
+diff --git a/SurrealEngine/VM/Frame.cpp b/SurrealEngine/VM/Frame.cpp
+index de5147f..3c7be88 100644
+--- a/SurrealEngine/VM/Frame.cpp
++++ b/SurrealEngine/VM/Frame.cpp
+@@ -308,6 +308,8 @@ std::string Frame::GetCallstack()
+ 	return result;
+ }
+ 
++bool (*Frame::RemoteCall)(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args) = nullptr;
++
+ ExpressionValue Frame::Call(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args)
+ {
+ 	if (!instance)
+@@ -324,6 +326,11 @@ ExpressionValue Frame::Call(UFunction* func, UObject* instance, const ArrayView<
+ 		return ExpressionValue::NothingValue();
+ 	}
+ 
++	if (RemoteCall && RemoteCall(func, instance, args))
++	{
++		return ExpressionValue::NothingValue();
++	}
++
+ 	if (AllFlags(func->FuncFlags, FunctionFlags::Native))
+ 	{
+ 		return CallNative(func, instance, args);
+diff --git a/SurrealEngine/VM/Frame.h b/SurrealEngine/VM/Frame.h
+index d302a40..8835f24 100644
+--- a/SurrealEngine/VM/Frame.h
++++ b/SurrealEngine/VM/Frame.h
+@@ -56,6 +56,10 @@ class Frame
+ {
+ public:
+ 	static ExpressionValue Call(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args);
++
++	// Network client: returns true when the call was sent to the server instead (a replicated
++	// function whose condition says it runs on the other side).
++	static bool (*RemoteCall)(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args);
+ 	static std::string GetCallstack();
+ 	static std::string GetDisassembly(Expression* statement);
+ 
+diff --git a/SurrealEngine/VM/ScriptCall.cpp b/SurrealEngine/VM/ScriptCall.cpp
+index 38fd8d3..f83e828 100644
+--- a/SurrealEngine/VM/ScriptCall.cpp
++++ b/SurrealEngine/VM/ScriptCall.cpp
+@@ -7,8 +7,19 @@
+ #include "Packages/Engine/Resources/Level/ULevel.h"
+ #include "Packages/Core/UClass.h"
+ #include "Packages/Core/UFunction.h"
++#include "Engine.h"
+ #include <unordered_map>
+ 
++// On a network client, actors that only simulate (Role SimulatedProxy or less) run the events
++// declared simulated; the server runs the rest.
++static bool SkipOnNetClient(UObject* context, UFunction* func)
++{
++	if (!engine || !engine->NetClientMode || AnyFlags(func->FuncFlags, FunctionFlags::Simulated))
++		return false;
++	UActor* actor = UObject::TryCast<UActor>(context);
++	return actor && actor->Role() < ROLE_AutonomousProxy;
++}
++
+ NameString ToNameString(EventName name)
+ {
+ 	static const NameString names[] =
+@@ -77,7 +88,7 @@ ExpressionValue CallEvent(UObject* Context, EventName eventname, Array<Expressio
+ 	}
+ 
+ 	UFunction* func = FindEventFunction(Context, ToNameString(eventname));
+-	if (func)
++	if (func && !SkipOnNetClient(Context, func))
+ 		return Frame::Call(func, Context, { args.data(), args.size() });
+ 	else
+ 		return ExpressionValue::NothingValue();
+@@ -95,7 +106,7 @@ ExpressionValue CallEvent(UObject* Context, const NameString& name, Array<Expres
+ 	}
+ 
+ 	UFunction* func = FindEventFunction(Context, name);
+-	if (func)
++	if (func && !SkipOnNetClient(Context, func))
+ 		return Frame::Call(func, Context, { args.data(), args.size() });
+ 	else
+ 		return ExpressionValue::NothingValue();
+-- 
+2.56.1.windows.2
+
