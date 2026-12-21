@@ -43,6 +43,8 @@
 #include "Net/NetClientWorld.h"
 #include <chrono>
 #include <thread>
+#include <atomic>
+#include "Net/HttpGet.h"
 #include "Packages/Engine/Subsystems/UGameEngine.h"
 #include "Packages/Engine/Subsystems/USurrealRenderDevice.h"
 #include "Packages/Engine/Subsystems/USurrealAudioDevice.h"
@@ -186,6 +188,8 @@ void Engine::Run()
 		StartNetClient();
 	else
 		LoginPlayer();
+	if (!netFailure.empty())
+		ShowProgressMessage("Connection failed", netFailure);
 
 	auto objprop = GC::Alloc<UObjectProperty>(NameString(), nullptr, ObjectFlags::NoFlags);
 	auto vecprop = GC::Alloc<UStructProperty>(NameString(), nullptr, ObjectFlags::NoFlags);
@@ -219,6 +223,7 @@ void Engine::Run()
 			if (netConnection->GetState() == NetClientConnection::State::Failed)
 			{
 				LogMessage("Net: disconnected: " + netConnection->GetError());
+				ShowProgressMessage("Disconnected", netConnection->GetError());
 				netConnection.reset();
 			}
 			else
@@ -1124,8 +1129,29 @@ bool Engine::IsServerAddress(const std::string& map)
 	return digitsAndDots && dots == 3;
 }
 
+// Two lines in the middle of the screen for a few seconds, like the original engine does for
+// connection failures (PlayerPawn.ProgressMessage, drawn by the HUD).
+void Engine::ShowProgressMessage(const std::string& title, const std::string& text)
+{
+	UPlayerPawn* player = viewport ? viewport->Actor() : nullptr;
+	if (!player)
+		return;
+	try
+	{
+		CallEvent(player, NameString("ClearProgressMessages"));
+		CallEvent(player, NameString("SetProgressTime"), { ExpressionValue::FloatValue(8.0f) });
+		CallEvent(player, NameString("SetProgressMessage"), { ExpressionValue::StringValue(title), ExpressionValue::IntValue(0) });
+		CallEvent(player, NameString("SetProgressMessage"), { ExpressionValue::StringValue(text), ExpressionValue::IntValue(1) });
+	}
+	catch (const std::exception& e)
+	{
+		LogMessage(std::string("Could not show a progress message: ") + e.what());
+	}
+}
+
 bool Engine::ConnectToServer(UnrealURL& url)
 {
+	netFailure.clear();
 	std::string address = url.Map;
 	if (address.rfind("unreal://", 0) == 0)
 		address = address.substr(9);
@@ -1160,12 +1186,14 @@ bool Engine::ConnectToServer(UnrealURL& url)
 	if (!netConnection->Connect(address, loginURL, netSpeed))
 	{
 		LogMessage("Net: " + netConnection->GetError());
+		netFailure = netConnection->GetError();
 		netConnection.reset();
 		return false;
 	}
 
 	// The map name comes with WELCOME; wait for it here (up to 15 seconds).
 	auto start = std::chrono::steady_clock::now();
+	netConnectStart = start;
 	while (true)
 	{
 		double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
@@ -1175,11 +1203,21 @@ bool Engine::ConnectToServer(UnrealURL& url)
 			break;
 		if (state == NetClientConnection::State::Failed || elapsed > 15.0)
 		{
-			LogMessage("Net: could not join " + address + ": " + (state == NetClientConnection::State::Failed ? netConnection->GetError() : std::string("timed out")));
+			netFailure = address + ": " + (state == NetClientConnection::State::Failed ? netConnection->GetError() : std::string("no answer"));
+			LogMessage("Net: could not join " + netFailure);
 			netConnection.reset();
 			return false;
 		}
 		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+
+	std::string packageError;
+	if (!GetNetPackages(packageError))
+	{
+		netFailure = address + ": " + packageError;
+		LogMessage("Net: could not join " + netFailure);
+		netConnection.reset();
+		return false;
 	}
 
 	// Package map: every package the server uses contributes its exports and names, in USES order.
@@ -1213,6 +1251,204 @@ bool Engine::ConnectToServer(UnrealURL& url)
 		" packages, " + std::to_string(objectBase) + " objects and " + std::to_string(nameBase) + " names in the package map");
 
 	url.Map = netConnection->GetLevel();
+	return true;
+}
+
+// GUID of a package as the server writes it in USES (four 32 bit values in hex), or empty.
+// From version 68 it is in the header; before, it is the last entry of the heritage table.
+// read(offset, size, dest) reads bytes of the package.
+static std::string PackageGuidOf(const std::function<bool(size_t, size_t, uint8_t*)>& read)
+{
+	uint8_t header[52];
+	if (!read(0, sizeof(header), header) || header[0] != 0xc1 || header[1] != 0x83 || header[2] != 0x2a || header[3] != 0x9e)
+		return {};
+	auto u32 = [](const uint8_t* p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); };
+	int version = header[4] | (header[5] << 8);
+	uint8_t guid[16];
+	if (version >= 68)
+	{
+		memcpy(guid, header + 36, 16);
+	}
+	else
+	{
+		uint32_t heritageCount = u32(header + 36);
+		uint32_t heritageOffset = u32(header + 40);
+		if (heritageCount == 0 || !read((size_t)heritageOffset + (size_t)(heritageCount - 1) * 16, 16, guid))
+			return {};
+	}
+	char text[33];
+	for (int i = 0; i < 4; i++)
+		snprintf(text + i * 8, 9, "%08X", u32(guid + i * 4));
+	return std::string(text, 32);
+}
+
+static std::string PackageGuidOf(const std::vector<uint8_t>& data)
+{
+	return PackageGuidOf([&](size_t offset, size_t size, uint8_t* dest) {
+		if (offset + size > data.size())
+			return false;
+		memcpy(dest, data.data() + offset, size);
+		return true;
+	});
+}
+
+static std::string PackageGuidOfFile(const std::string& path)
+{
+	FILE* file = fopen(path.c_str(), "rb");
+	if (!file)
+		return {};
+	std::string guid = PackageGuidOf([&](size_t offset, size_t size, uint8_t* dest) {
+		return fseek(file, (long)offset, SEEK_SET) == 0 && fread(dest, 1, size, file) == size;
+	});
+	fclose(file);
+	return guid;
+}
+
+static std::string UpperCase(std::string text)
+{
+	for (char& c : text)
+		c = (char)toupper((unsigned char)c);
+	return text;
+}
+
+// Finds every package the server uses with the GUID it announced: the local file, a copy in the
+// download cache, or a download from the server on a file channel. Downloads go to the cache as
+// <GUID>.uxx with an entry in Cache/cache.ini, like the original client.
+// Gets the file of a package from the server: from its HTTP redirect when it offers one
+// (uncompressed only), else over a file channel. Keeps the connection ticking meanwhile.
+bool Engine::DownloadNetPackage(const std::string& fileName, const std::string& guid, int size, std::vector<uint8_t>& data, std::string& error)
+{
+	auto tick = [&]() {
+		netConnection->Tick(std::chrono::duration<double>(std::chrono::steady_clock::now() - netConnectStart).count());
+		return netConnection->GetState() != NetClientConnection::State::Failed;
+	};
+
+	const auto& managers = netConnection->GetDownloadManagers();
+	bool channelAllowed = managers.empty();
+	for (const auto& manager : managers)
+	{
+		if (manager.Class == "Engine.ChannelDownload")
+		{
+			channelAllowed = true;
+			continue;
+		}
+		if (manager.Class != "IpDrv.HTTPDownload" || manager.Compression || manager.Params.empty())
+			continue;
+
+		std::string url = manager.Params;
+		if (url.back() != '/')
+			url += "/";
+		url += fileName;
+		LogMessage("Net: downloading " + url);
+		std::string httpError;
+		std::atomic<bool> finished = false;
+		bool ok = false;
+		std::thread worker([&]() { ok = HttpGet(url, data, httpError, 30); finished = true; });
+		while (!finished)
+		{
+			if (!tick())
+				break;
+			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+		}
+		worker.join();
+		if (netConnection->GetState() == NetClientConnection::State::Failed)
+		{
+			error = "lost the connection while downloading " + fileName;
+			return false;
+		}
+		if (ok)
+			return true;
+		LogMessage("Net: " + httpError);
+	}
+
+	if (!channelAllowed)
+	{
+		error = "the server offers no way to download " + fileName;
+		return false;
+	}
+
+	LogMessage("Net: downloading " + fileName + " from the server (" + std::to_string(size) + " bytes)");
+	netConnection->RequestFile(guid);
+	auto start = std::chrono::steady_clock::now();
+	double limit = 30.0 + size / 1000.0; // generous for slow links
+	while (netConnection->GetDownloadState() == NetClientConnection::DownloadState::Running)
+	{
+		double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+		if (!tick() || elapsed > limit)
+		{
+			error = "download of " + fileName + " failed";
+			return false;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	if (netConnection->GetDownloadState() != NetClientConnection::DownloadState::Done)
+	{
+		error = "the server did not send " + fileName;
+		return false;
+	}
+	data = netConnection->GetDownload();
+	return true;
+}
+
+bool Engine::GetNetPackages(std::string& error)
+{
+	fs::path cacheFolder = packages->GetCacheFolderPath();
+	for (const auto& use : netConnection->GetPackageUses())
+	{
+		std::string guid = UpperCase(use.Guid);
+		NameString name(use.Package);
+
+		std::string localFile = packages->FindPackageFile(name);
+		if (!localFile.empty() && PackageGuidOfFile(localFile) == guid)
+			continue;
+
+		std::string cacheFile = (cacheFolder / (guid + ".uxx")).string();
+		if (PackageGuidOfFile(cacheFile) != guid)
+		{
+			if ((use.Flags & 1) == 0)
+			{
+				error = localFile.empty() ? "missing package " + use.Package : "package " + use.Package + " is a different version than the server's";
+				return false;
+			}
+
+			std::vector<uint8_t> data;
+			if (!DownloadNetPackage(use.FileName, guid, use.Size, data, error))
+				return false;
+			if (PackageGuidOf(data) != guid)
+			{
+				error = "the server sent " + use.FileName + " with a different GUID";
+				return false;
+			}
+
+			std::error_code ec;
+			fs::create_directories(cacheFolder, ec);
+			FILE* file = fopen(cacheFile.c_str(), "wb");
+			bool written = file && fwrite(data.data(), 1, data.size(), file) == data.size();
+			if (file)
+				fclose(file);
+			if (!written)
+			{
+				error = "could not write " + cacheFile;
+				return false;
+			}
+			FILE* index = fopen((cacheFolder / "cache.ini").string().c_str(), "ab");
+			if (index)
+			{
+				fseek(index, 0, SEEK_END);
+				if (ftell(index) == 0)
+					fputs("[Cache]\r\n", index);
+				fputs((guid + "=" + use.FileName + "\r\n").c_str(), index);
+				fclose(index);
+			}
+			LogMessage("Net: downloaded " + use.FileName + " to the cache");
+		}
+
+		if (!packages->SetPackageFile(name, cacheFile))
+		{
+			error = "package " + use.Package + " is already loaded in another version";
+			return false;
+		}
+	}
 	return true;
 }
 

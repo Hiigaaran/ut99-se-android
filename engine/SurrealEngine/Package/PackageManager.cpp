@@ -340,6 +340,24 @@ void PackageManager::CreateTransientPackage()
 	packages["Transient"].set(GC::Alloc<Package>(this, "Transient", ""));
 }
 
+std::string PackageManager::FindPackageFile(const NameString& name)
+{
+	auto loaded = packages.find(name);
+	if (loaded != packages.end() && loaded->second)
+		return loaded->second->GetPackageFilePath();
+	auto it = packageFilenames.find(name);
+	return it != packageFilenames.end() ? it->second : std::string();
+}
+
+bool PackageManager::SetPackageFile(const NameString& name, const std::string& path)
+{
+	auto loaded = packages.find(name);
+	if (loaded != packages.end() && loaded->second)
+		return loaded->second->GetPackageFilePath() == path;
+	packageFilenames[name] = path;
+	return true;
+}
+
 Package* PackageManager::GetPackage(const NameString& name)
 {
 	auto& package = packages[name];

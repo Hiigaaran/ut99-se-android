@@ -95,6 +95,35 @@ void NetClientConnection::SendActorBunch(uint32_t channel, const BitWriter& data
 		sendQueue.push_back(std::move(bunch));
 }
 
+void NetClientConnection::RequestFile(const std::string& guid)
+{
+	// The GUID goes as four little endian 32 bit values, the same bytes as in the package header.
+	BitWriter data;
+	for (int i = 0; i < 4; i++)
+	{
+		uint32_t part = (guid.size() >= (size_t)(i + 1) * 8) ? (uint32_t)std::strtoul(guid.substr(i * 8, 8).c_str(), nullptr, 16) : 0;
+		data.WriteInt32((int32_t)part);
+	}
+
+	// A client opened channel index the server does not use before JOIN.
+	downloadChannel = 1;
+	while (channels.count(downloadChannel) && channels[downloadChannel].Open)
+		downloadChannel++;
+
+	NetBunch bunch;
+	bunch.ChIndex = downloadChannel;
+	bunch.ChType = ChType_File;
+	bunch.bOpen = true;
+	bunch.bReliable = true;
+	bunch.Data = data;
+	ChannelState& ch = channels[downloadChannel];
+	ch.Type = ChType_File;
+	ch.Open = true;
+	download.clear();
+	downloadState = DownloadState::Running;
+	QueueReliable(std::move(bunch));
+}
+
 void NetClientConnection::QueueReliable(NetBunch bunch)
 {
 	ChannelState& ch = channels[bunch.ChIndex];
@@ -288,6 +317,21 @@ void NetClientConnection::DeliverBunch(NetIncomingBunch& bunch)
 		return;
 	}
 
+	if (type == ChType_File)
+	{
+		if (bunch.ChIndex == downloadChannel && downloadState == DownloadState::Running)
+		{
+			BitReader reader = bunch.Data;
+			while (reader.BitsLeft() >= 8)
+				download.push_back(reader.ReadByte());
+			if (bunch.bClose)
+				downloadState = download.empty() ? DownloadState::Failed : DownloadState::Done;
+		}
+		if (bunch.bClose)
+			ch.Open = false;
+		return;
+	}
+
 	if (type == ChType_Actor)
 	{
 		BitReader reader = bunch.Data;
@@ -346,6 +390,14 @@ void NetClientConnection::HandleControlMessage(const std::string& message)
 		use.Size = std::atoi(GetParam(message, "SIZE").c_str());
 		use.Generation = std::atoi(GetParam(message, "GEN").c_str());
 		uses.push_back(use);
+	}
+	else if (message.rfind("DLMGR", 0) == 0)
+	{
+		DownloadManager manager;
+		manager.Class = GetParam(message, "CLASS");
+		manager.Params = GetParam(message, "PARAMS");
+		manager.Compression = std::atoi(GetParam(message, "COMPRESSION").c_str()) != 0;
+		downloadManagers.push_back(manager);
 	}
 	else if (message.rfind("WELCOME", 0) == 0)
 	{

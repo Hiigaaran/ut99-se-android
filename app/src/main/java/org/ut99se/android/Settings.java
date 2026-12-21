@@ -15,6 +15,8 @@ final class Settings {
     private static final String PREFS = "settings";
     private static final String KEY_UI_SCALE = "uiScale";
     private static final String KEY_OVERLAY_OPACITY = "overlayOpacity";
+    private static final String KEY_SERVER = "server";
+    private static final String KEY_PLAYER_NAME = "playerName";
 
     private final SharedPreferences prefs;
 
@@ -42,6 +44,24 @@ final class Settings {
 
     void setOverlayOpacity(int value) {
         prefs.edit().putInt(KEY_OVERLAY_OPACITY, value).apply();
+    }
+
+    /** Last server address typed in the connect dialog ("host:port"). */
+    String server() {
+        return prefs.getString(KEY_SERVER, "");
+    }
+
+    void setServer(String value) {
+        prefs.edit().putString(KEY_SERVER, value).apply();
+    }
+
+    /** Player name for servers; empty uses the one in the game's User.ini. */
+    String playerName() {
+        return prefs.getString(KEY_PLAYER_NAME, "");
+    }
+
+    void setPlayerName(String value) {
+        prefs.edit().putString(KEY_PLAYER_NAME, value).apply();
     }
 
     private static String label(String[] values, String[] labels, String value) {

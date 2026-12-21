@@ -51,6 +51,10 @@ public:
 	fs::path GetCacheFolderPath() const { return gameCacheFolderPath; }
 
 	Package* GetPackage(const NameString& name);
+	// Use this file for a package (one downloaded to the cache). False if the package is already loaded from another file.
+	bool SetPackageFile(const NameString& name, const std::string& path);
+	std::string FindPackageFile(const NameString& name);
+	bool IsPackageLoaded(const NameString& name) const { auto it = packages.find(name); return it != packages.end() && it->second; }
 	Array<NameString> GetPackageNames() const;
 	Package* GetSaveInfoPackage(const NameString& saveFolderName);
 	void RemoveSaveInfoPackage(const NameString& saveFolderName);

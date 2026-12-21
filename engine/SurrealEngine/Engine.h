@@ -11,6 +11,7 @@
 #include "UnrealURL.h"
 #include "GameFolder.h"
 #include <set>
+#include <chrono>
 #include <list>
 
 class RenderSubsystem;
@@ -96,6 +97,11 @@ public:
 	void NetDebugDumpReplication(UClass* cls);
 	static bool IsServerAddress(const std::string& map);
 	bool ConnectToServer(UnrealURL& url);
+	bool GetNetPackages(std::string& error);
+	void ShowProgressMessage(const std::string& title, const std::string& text);
+	std::string netFailure;
+	bool DownloadNetPackage(const std::string& fileName, const std::string& guid, int size, std::vector<uint8_t>& data, std::string& error);
+	std::chrono::steady_clock::time_point netConnectStart;
 	void NetPackageCounts(Package* package, int generation, uint32_t& objects, uint32_t& names);
 	void StartNetClient();
 	void UpdateNetClientView();

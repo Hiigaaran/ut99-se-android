@@ -723,6 +723,8 @@ set(SURREALCOMMON_SOURCES
 	SurrealEngine/Net/NetConnection.h
 	SurrealEngine/Net/NetClientWorld.cpp
 	SurrealEngine/Net/NetClientWorld.h
+	SurrealEngine/Net/HttpGet.cpp
+	SurrealEngine/Net/HttpGet.h
 	SurrealEngine/Net/NetSocket.cpp
 	SurrealEngine/Net/NetSocket.h
 	SurrealEngine/Net/Replication.cpp

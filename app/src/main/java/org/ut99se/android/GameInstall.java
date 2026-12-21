@@ -42,6 +42,11 @@ public final class GameInstall {
         return missing.isEmpty() && executable != null;
     }
 
+    /** Joining servers is implemented for Unreal Tournament only (see docs/multiplayer.md). */
+    public boolean canJoinServers() {
+        return isPlayable() && title.startsWith("Unreal Tournament");
+    }
+
     public String describe() {
         StringBuilder sb = new StringBuilder();
         sb.append(title);

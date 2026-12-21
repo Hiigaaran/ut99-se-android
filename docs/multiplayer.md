@@ -249,8 +249,30 @@ cambiando una propiedad cada 1,5 s y mirando qué índice llegaba:
 
 - El cambio de mapa del servidor llega como mensaje de control. El cliente descarga el mapa, vuelve
   a `WELCOME` y carga el siguiente.
-- Los paquetes que faltan se piden por un canal de archivo. Por ahora solo se aceptan los que el
-  servidor marca como descargables y se guardan en `System/../Cache`.
+- Los paquetes que faltan se piden por un canal de archivo o por el redirect HTTP del servidor
+  (ver "Descarga de paquetes"). Solo se aceptan los que el servidor marca como descargables y se
+  guardan en la `CachePath` del juego (`Cache/` por defecto).
+
+### Descarga de paquetes (observado con el cliente 436)
+
+- Antes de `WELCOME`, el servidor manda un `DLMGR` por cada forma de descarga que ofrece, en orden
+  de preferencia:
+  - `DLMGR CLASS=IpDrv.HTTPDownload PARAMS=http://host:puerto/ruta/ COMPRESSION=0` si tiene
+    `RedirectToURL`;
+  - `DLMGR CLASS=Engine.ChannelDownload PARAMS=Enabled COMPRESSION=0`.
+- `FLAGS` de `USES`: el bit 1 marca el paquete como descargable.
+- Canal de archivo: el cliente abre un canal propio (tipo 3, fiable, con `bOpen`) cuyo único dato
+  es el GUID del paquete en 16 bytes (cuatro enteros de 32 bits en little endian, los mismos bytes
+  que en la cabecera del archivo). El servidor responde por ese canal:
+  - bunches fiables con los bytes del archivo tal cual, desde el principio;
+  - el último bunch trae `bClose`.
+- Redirect HTTP: el cliente hace `GET <PARAMS><FNAME>` (HTTP/1.0, `User-Agent: Unreal`,
+  `Connection: close`). Con `COMPRESSION=1` el archivo es el `.uz`, que todavía no se usa: en ese
+  caso se pasa al canal.
+- El cliente original guarda la descarga como `Cache/<GUID>.uxx` y agrega `<GUID>=<FNAME>` a
+  `Cache/cache.ini`. Nosotros hacemos lo mismo.
+- El GUID de un paquete está en la cabecera desde la versión 68 (offset 36). En versiones
+  anteriores, como `Detail.utx` (61), es la última entrada de la tabla de herencia.
 
 ## Plan de pruebas
 
@@ -290,15 +312,37 @@ cambiando una propiedad cada 1,5 s y mirando qué índice llegaba:
   - el jugador camina, gira, recoge objetos y reaparece;
   - los bots se ven, se animan y se mueven; los mensajes de muerte y el marcador llegan del
     servidor.
+- Las secuencias de un canal fiable siguen contando después de cerrarlo y reabrirlo con el mismo
+  índice. Si el cliente las reinicia, el canal reabierto (por ejemplo, el arma al reaparecer) queda
+  esperando un bunch que nunca llega.
+- Un objeto puede apuntar a un canal que aún no se abrió (el `Owner` del arma, el `Weapon` del
+  pawn). Esas referencias quedan pendientes y se completan cuando el canal se abre.
+- En un actor que solo simula, una función replicada no `simulated` no se ejecuta en el cliente
+  (por ejemplo, `Weapon.Fire` de los bots).
+- Los pawns de los demás no tienen `Physics` en el cliente: solo llega `Velocity`. Entre
+  actualizaciones se mueven con esa velocidad (`NetClientWorld::PredictSimulatedPawns`) y el
+  servidor corrige la posición en la siguiente.
+- Antes de `WELCOME` se resuelven los paquetes: el archivo local si su GUID coincide, si no la
+  copia de `Cache/` y, si tampoco está, la descarga. Si un paquete falta y no se puede bajar, o
+  la conexión falla, el motor vuelve al menú y muestra el motivo en pantalla.
+- Launcher: el botón **Conectar** de una instalación de UT pide `IP:puerto` y un nombre, y lanza el
+  juego con `--url=host:puerto?Name=...`. Recuerda ambos valores.
+- Probado contra el servidor dedicado 436 con el mutador NetProbe (que el AVD no tiene): se baja
+  por el redirect HTTP y, si el HTTP no responde, por el canal. La segunda vez se usa la caché.
+- Armas: fuego primario y secundario, munición, impactos, daño, bajas y cambio de arma con NEXT.
 - `--es netDebug` pone el log de canales, de las llamadas recibidas y un resumen cada 2 s.
-  `netDebug=face` además gira la vista hacia el pawn más cercano (solo para pruebas).
+  Se pueden agregar palabras, separadas por comas (solo para pruebas):
+  - `face`: gira la vista hacia el pawn más cercano;
+  - `track`: posición, velocidad y física del pawn más cercano en cada frame;
+  - `anim`: cambios de animación del arma propia;
+  - `props` y `refs`: cada propiedad recibida y cada referencia pendiente.
 - Se corrigió un error de SurrealEngine: `Package::GetExportName` asignaba sobre una referencia y
   sobrescribía la tabla de exports.
 
 ## Pendientes conocidos
 
-- Un paquete que el cliente no tiene (por ejemplo, el de un mutador) desplaza el mapa de paquetes;
-  hoy solo se avisa en el log. Falta descargarlo o abortar.
-- Disparo, armas en mano y efectos: llegan, pero falta revisarlos uno por uno.
-- Predicción del movimiento de los demás pawns entre actualizaciones.
+- Archivos `.uz` del redirect HTTP (hoy se usa el canal en su lugar).
+- Cambio de mapa del servidor durante la partida.
+- Avance de la descarga en pantalla: hoy solo se ve en el log.
 - Diferencias de 451 y 469 en el handshake y en el formato.
+- Unreal Gold en red.

@@ -9,11 +9,13 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -195,7 +197,12 @@ public class LauncherActivity extends Activity {
         Button delete = new Button(this);
         delete.setText("Eliminar");
         delete.setOnClickListener(v -> confirmDelete(folder));
+        Button connect = new Button(this);
+        connect.setText("Conectar");
+        connect.setEnabled(game.canJoinServers());
+        connect.setOnClickListener(v -> askServer(game));
         actions.addView(play);
+        if (game.title.startsWith("Unreal Tournament")) actions.addView(connect);
         actions.addView(delete);
         card.addView(actions);
         return card;
@@ -204,9 +211,60 @@ public class LauncherActivity extends Activity {
     // ---------------------------------------------------------------- launch
 
     private void launch(GameInstall game) {
+        launch(game, null);
+    }
+
+    /** Asks for a server address and a player name, then joins that server. */
+    private void askServer(GameInstall game) {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(24), dp(8), dp(24), 0);
+        EditText address = new EditText(this);
+        address.setHint("IP o nombre:puerto (p. ej. 192.168.1.10:7777)");
+        address.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        address.setSingleLine(true);
+        address.setText(settings.server());
+        EditText name = new EditText(this);
+        name.setHint("Tu nombre (vacío: el de User.ini)");
+        name.setSingleLine(true);
+        name.setText(settings.playerName());
+        form.addView(address);
+        form.addView(name);
+        new AlertDialog.Builder(this)
+                .setTitle("Conectar a un servidor")
+                .setMessage("Servidores de UT99 versión 436. Los paquetes que falten se descargan del servidor.")
+                .setView(form)
+                .setPositiveButton("Conectar", (d, which) -> {
+                    String server = address.getText().toString().trim();
+                    String player = cleanPlayerName(name.getText().toString());
+                    if (server.isEmpty() || server.contains(" ") || server.contains("?")) {
+                        showMessage("Dirección no válida", "Escribe la dirección del servidor como IP:puerto, por ejemplo 192.168.1.10:7777.");
+                        return;
+                    }
+                    settings.setServer(server);
+                    settings.setPlayerName(player);
+                    launch(game, player.isEmpty() ? server : server + "?Name=" + player);
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    /** Names travel in the login URL: no spaces or URL separators, at most 20 characters like UT. */
+    private static String cleanPlayerName(String text) {
+        StringBuilder out = new StringBuilder();
+        for (char c : text.trim().toCharArray()) {
+            if (c == ' ') out.append('_');
+            else if (c > ' ' && c != '?' && c != '=' && c != '#' && c != '"' && c != '/') out.append(c);
+            if (out.length() == 20) break;
+        }
+        return out.toString();
+    }
+
+    private void launch(GameInstall game, String url) {
         //noinspection ResultOfMethodCallIgnored
         paths.errorFile.delete();
         Intent intent = new Intent(this, GameActivity.class);
+        if (url != null) intent.putExtra(GameActivity.EXTRA_URL, url);
         intent.putExtra(GameActivity.EXTRA_GAME_DIR, game.root.getAbsolutePath());
         intent.putExtra(GameActivity.EXTRA_UI_SCALE, settings.uiScale());
         intent.putExtra(GameActivity.EXTRA_OVERLAY_OPACITY, settings.overlayOpacity());

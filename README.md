@@ -8,8 +8,9 @@ motor Unreal Engine 1, con render por Vulkan.
 El APK **no incluye datos del juego**: cada persona importa los archivos de su propia copia de UT99 o
 Unreal Gold.
 
-> Estado: **pre-alpha (0.3.x)**. Funciona y se puede jugar contra bots, pero falta el multijugador y hay
-> errores conocidos (ver abajo). Probado en el emulador de Android Studio con un perfil parecido a un
+> Estado: **pre-alpha (0.3.x)**. Funciona y se puede jugar contra bots. El multijugador está en
+> desarrollo: ya se puede entrar a servidores de UT 436 con el botón **Conectar** (ver
+> [docs/multiplayer.md](docs/multiplayer.md)). Hay errores conocidos (ver abajo). Probado en el emulador de Android Studio con un perfil parecido a un
 > Samsung Galaxy S26 (2340×1080, Android 16, x86_64). Aún no se ha probado en un teléfono físico.
 
 ## Capturas
@@ -93,7 +94,7 @@ La memoria venía de dos lados:
 ## Hoja de ruta
 
 1. APK funcional validado con pruebas visuales y de ejecución (en curso).
-2. Multijugador.
+2. Multijugador (en curso: servidores 436; faltan 451 y 469).
 3. Soporte de UT99 v400 y posteriores.
 
 ## Instalar

@@ -35,6 +35,14 @@ public:
 		int Generation = 0;
 	};
 
+	// A way the server offers to get packages (DLMGR), in its order of preference.
+	struct DownloadManager
+	{
+		std::string Class;   // IpDrv.HTTPDownload or Engine.ChannelDownload
+		std::string Params;  // the redirect URL for HTTPDownload
+		bool Compression = false;
+	};
+
 	bool Connect(const std::string& address, const std::string& loginURL, int netSpeed = 2600);
 	void Close();
 
@@ -43,6 +51,13 @@ public:
 
 	void Join();
 
+	// Asks the server for the file of a package it uses (by GUID) on a file channel. The server
+	// sends the bytes of the file and closes the channel; see GetDownload.
+	void RequestFile(const std::string& guid);
+	enum class DownloadState { None, Running, Done, Failed };
+	DownloadState GetDownloadState() const { return downloadState; }
+	const std::vector<uint8_t>& GetDownload() const { return download; }
+
 	// Queues a bunch of data for an actor channel the server opened.
 	void SendActorBunch(uint32_t channel, const BitWriter& data, bool reliable);
 
@@ -50,6 +65,7 @@ public:
 	const std::string& GetError() const { return error; }
 	const std::string& GetLevel() const { return welcomeLevel; }
 	const std::vector<PackageUse>& GetPackageUses() const { return uses; }
+	const std::vector<DownloadManager>& GetDownloadManagers() const { return downloadManagers; }
 
 	// Called for each actor channel the server opens: channel index and the object index
 	// (class of a spawned actor or a map actor) in the package map.
@@ -109,4 +125,8 @@ private:
 
 	std::string welcomeLevel;
 	std::vector<PackageUse> uses;
+	std::vector<DownloadManager> downloadManagers;
+	uint32_t downloadChannel = 0;
+	DownloadState downloadState = DownloadState::None;
+	std::vector<uint8_t> download;
 };
