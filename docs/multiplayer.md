@@ -253,6 +253,19 @@ cambiando una propiedad cada 1,5 s y mirando qué índice llegaba:
   (ver "Descarga de paquetes"). Solo se aceptan los que el servidor marca como descargables y se
   guardan en la `CachePath` del juego (`Cache/` por defecto).
 
+### Servidores 469 (observado con el cliente 436 contra un servidor 469e)
+
+- El handshake es el mismo: el servidor 469 contesta `CHALLENGE VER=436` a un cliente 436.
+- Los paquetes de serie de 469 tienen el mismo GUID que los de 436 pero más generaciones. En `USES`
+  el servidor anuncia su `GEN` y a veces también `REALGEN`, por ejemplo
+  `PKG=Engine ... GEN=66 REALGEN=68`.
+- Si el archivo local tiene menos generaciones que el `GEN` anunciado, el cliente manda antes de
+  `JOIN` un `HAVE GUID=<guid> GEN=<generaciones locales>` por cada uno. Ambos lados usan entonces la
+  última generación local para contar objetos y nombres en el mapa de paquetes. Sin `HAVE`, el
+  servidor usa sus conteos y todos los índices se desplazan.
+- Contra DM-Deck16][ en 469e se mandan `HAVE` de Engine (17), Core (10), Fire (10), Botpack (14),
+  UnrealShare (1), UnrealI (1), MultiMesh (8) y Relics (9).
+
 ### Descarga de paquetes (observado con el cliente 436)
 
 - Antes de `WELCOME`, el servidor manda un `DLMGR` por cada forma de descarga que ofrece, en orden
@@ -329,6 +342,8 @@ cambiando una propiedad cada 1,5 s y mirando qué índice llegaba:
   juego con `--url=host:puerto?Name=...`. Recuerda ambos valores.
 - Probado contra el servidor dedicado 436 con el mutador NetProbe (que el AVD no tiene): se baja
   por el redirect HTTP y, si el HTTP no responde, por el canal. La segunda vez se usa la caché.
+- Probado también contra un servidor 469e (parche oficial de OldUnreal en una carpeta temporal):
+  entrada, bots, armas, disparo, daño y descarga de NetProbe por el canal.
 - Armas: fuego primario y secundario, munición, impactos, daño, bajas y cambio de arma con NEXT.
 - `--es netDebug` pone el log de canales, de las llamadas recibidas y un resumen cada 2 s.
   Se pueden agregar palabras, separadas por comas (solo para pruebas):
@@ -344,5 +359,5 @@ cambiando una propiedad cada 1,5 s y mirando qué índice llegaba:
 - Archivos `.uz` del redirect HTTP (hoy se usa el canal en su lugar).
 - Cambio de mapa del servidor durante la partida.
 - Avance de la descarga en pantalla: hoy solo se ve en el log.
-- Diferencias de 451 y 469 en el handshake y en el formato.
+- Servidores 451 (sin probar todavía).
 - Unreal Gold en red.

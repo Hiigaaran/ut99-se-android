@@ -102,7 +102,7 @@ public:
 	std::string netFailure;
 	bool DownloadNetPackage(const std::string& fileName, const std::string& guid, int size, std::vector<uint8_t>& data, std::string& error);
 	std::chrono::steady_clock::time_point netConnectStart;
-	void NetPackageCounts(Package* package, int generation, uint32_t& objects, uint32_t& names);
+	int NetPackageCounts(Package* package, int generation, uint32_t& objects, uint32_t& names);
 	void StartNetClient();
 	void UpdateNetClientView();
 

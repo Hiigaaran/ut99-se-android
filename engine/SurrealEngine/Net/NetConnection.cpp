@@ -51,7 +51,9 @@ void NetClientConnection::Join()
 {
 	if (state == State::Welcomed)
 	{
-		SendControl({ "JOIN" });
+		std::vector<std::string> messages = haveMessages;
+		messages.push_back("JOIN");
+		SendControl(messages);
 		state = State::Joined;
 	}
 }

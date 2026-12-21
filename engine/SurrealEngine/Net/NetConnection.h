@@ -50,6 +50,8 @@ public:
 	void Tick(double now);
 
 	void Join();
+	// HAVE lines sent just before JOIN.
+	void SetHaveMessages(const std::vector<std::string>& messages) { haveMessages = messages; }
 
 	// Asks the server for the file of a package it uses (by GUID) on a file channel. The server
 	// sends the bytes of the file and closes the channel; see GetDownload.
@@ -126,6 +128,7 @@ private:
 	std::string welcomeLevel;
 	std::vector<PackageUse> uses;
 	std::vector<DownloadManager> downloadManagers;
+	std::vector<std::string> haveMessages;
 	uint32_t downloadChannel = 0;
 	DownloadState downloadState = DownloadState::None;
 	std::vector<uint8_t> download;

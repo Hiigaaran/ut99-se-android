@@ -1222,6 +1222,7 @@ bool Engine::ConnectToServer(UnrealURL& url)
 
 	// Package map: every package the server uses contributes its exports and names, in USES order.
 	netPackageMap.clear();
+	std::vector<std::string> haveMessages;
 	uint32_t objectBase = 0, nameBase = 0;
 	for (const auto& use : netConnection->GetPackageUses())
 	{
@@ -1239,7 +1240,14 @@ bool Engine::ConnectToServer(UnrealURL& url)
 		entry.ObjectBase = objectBase;
 		entry.NameBase = nameBase;
 		if (package)
-			NetPackageCounts(package, use.Generation, entry.ObjectCount, entry.NameCount);
+		{
+			// A newer server (469) can have more generations of a stock package than our copy.
+			// Then the map only has what our copy has, and the server learns it from HAVE
+			// before JOIN (observed with the 436 client against a 469 server).
+			int localGenerations = NetPackageCounts(package, use.Generation, entry.ObjectCount, entry.NameCount);
+			if (localGenerations > 0 && localGenerations < use.Generation)
+				haveMessages.push_back("HAVE GUID=" + use.Guid + " GEN=" + std::to_string(localGenerations));
+		}
 		else
 			LogMessage("Net: missing package " + use.Package + " (" + use.FileName + ")");
 		objectBase += entry.ObjectCount;
@@ -1247,6 +1255,7 @@ bool Engine::ConnectToServer(UnrealURL& url)
 		netPackageMap.push_back(entry);
 	}
 	netConnection->PackageMapSize = objectBase;
+	netConnection->SetHaveMessages(haveMessages);
 	LogMessage("Net: welcome to " + netConnection->GetLevel() + ", " + std::to_string(netConnection->GetPackageUses().size()) +
 		" packages, " + std::to_string(objectBase) + " objects and " + std::to_string(nameBase) + " names in the package map");
 
@@ -1454,13 +1463,15 @@ bool Engine::GetNetPackages(std::string& error)
 
 // Number of objects and names a package had at a generation (the server announces it in USES).
 // Later generations only append exports and names, so the map stays compatible with older clients.
-void Engine::NetPackageCounts(Package* package, int generation, uint32_t& objects, uint32_t& names)
+// Returns how many generations the local file has (0 before package version 68).
+int Engine::NetPackageCounts(Package* package, int generation, uint32_t& objects, uint32_t& names)
 {
 	objects = (uint32_t)package->GetExportCount();
 	names = (uint32_t)package->GetNameCount();
+	int localGenerations = 0;
 	FILE* file = fopen(package->GetPackageFilePath().c_str(), "rb");
 	if (!file)
-		return;
+		return 0;
 	uint8_t header[60];
 	if (fread(header, 1, sizeof(header), file) == sizeof(header))
 	{
@@ -1468,6 +1479,11 @@ void Engine::NetPackageCounts(Package* package, int generation, uint32_t& object
 		auto i32 = [&](const uint8_t* p) { return (uint32_t)(p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24)); };
 		int version = u16(4);
 		int generationCount = (int)i32(header + 52);
+		if (version >= 68)
+			localGenerations = generationCount;
+		// A server with more generations than our copy gets HAVE: then our last generation counts.
+		if (version >= 68 && generation > generationCount)
+			generation = generationCount;
 		if (version >= 68 && generation > 0 && generation <= generationCount && fseek(file, 56 + (generation - 1) * 8, SEEK_SET) == 0)
 		{
 			uint8_t entry[8];
@@ -1479,6 +1495,7 @@ void Engine::NetPackageCounts(Package* package, int generation, uint32_t& object
 		}
 	}
 	fclose(file);
+	return localGenerations;
 }
 
 // The map is loaded: replicate the server's actors into it and send JOIN.

@@ -232,7 +232,7 @@ public class LauncherActivity extends Activity {
         form.addView(name);
         new AlertDialog.Builder(this)
                 .setTitle("Conectar a un servidor")
-                .setMessage("Servidores de UT99 versión 436. Los paquetes que falten se descargan del servidor.")
+                .setMessage("Servidores de UT99 436 y 469. Los paquetes que falten se descargan del servidor.")
                 .setView(form)
                 .setPositiveButton("Conectar", (d, which) -> {
                     String server = address.getText().toString().trim();
