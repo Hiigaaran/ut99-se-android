@@ -1,0 +1,136 @@
+From 571995053ada5dcfc9782d4d0771eb265ca93ce4 Mon Sep 17 00:00:00 2001
+From: ut99se-dev <dev@local>
+Date: Sun, 20 Dec 2026 23:38:58 -0300
+Subject: [PATCH 11/13] Android: chat/console text fixes
+
+- Exec commands: a string as the last parameter takes the rest of the
+  line, as in UE1 ("say hola amigos" sent only "hola").
+- Soft keyboard opens without suggestions/autocorrect (visible password
+  input type): Gboard's composing text was committed on top of the
+  characters already sent, duplicating them ("hHola").
+- Clear Console.bNoStuff when the chat line opens: the Talk key arrived
+  while text input was off, so the first character typed on the soft
+  keyboard would be swallowed instead.
+- Keep UT's chat prompt (drawn at the top) visible: no pan for UT, bottom
+  area for Unreal's console.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ SurrealEngine/Engine.cpp                      | 34 +++++++++++++++++--
+ .../src/window/sdl3/sdl3_display_window.cpp   | 20 +++++++++--
+ 2 files changed, 49 insertions(+), 5 deletions(-)
+
+diff --git a/SurrealEngine/Engine.cpp b/SurrealEngine/Engine.cpp
+index 801f953a..a24ab6c8 100644
+--- a/SurrealEngine/Engine.cpp
++++ b/SurrealEngine/Engine.cpp
+@@ -1737,11 +1737,13 @@ void Engine::TickWindow()
+ 		if (typing)
+ 		{
+ 			// Where the text is, so Android can keep it above the keyboard: the focused
+-			// UWindow edit box, or else the console/chat line at the bottom of the screen.
++			// UWindow edit box, or else the console/chat line. UT's HUD draws that line in the
++			// message area at the top; Unreal's console draws it at the bottom.
+ 			int width = viewport->ViewportWidth();
+ 			int height = viewport->ViewportHeight();
+ 			float uiscale = render ? render->GetUIScale() : 1.0f;
+-			int x = 0, w = width, h = (int)(24 * uiscale), y = height - h;
++			int x = 0, w = width, h = (int)(24 * uiscale);
++			int y = LaunchInfo.ue1Version >= 400 ? 0 : height - h;
+ 			float ex, ey, ew, eh;
+ 			if (GetUWindowCanvasRect(console, GetUWindowFocusedEditBox(console), ex, ey, ew, eh))
+ 			{
+@@ -1761,6 +1763,11 @@ void Engine::TickWindow()
+ 		}
+ 		if (typing != textInputActive)
+ 		{
++			// Talk/Say set bNoStuff to swallow the character of the key that opened the line.
++			// That key arrived while text input was off, so no character will come; don't let
++			// the first character typed on the soft keyboard be swallowed instead.
++			if (typing && console->bTyping())
++				SetScriptBoolProperty(console, "bNoStuff", false);
+ 			textInputActive = typing;
+ 			window->SetTextInputActive(typing);
+ 			if (!typing)
+@@ -2090,6 +2097,15 @@ bool Engine::ExecCommand(const Array<std::string>& args)
+ 		UFunction* func = FindEventFunction(target, args[0]);
+ 		if (func && AllFlags(func->FuncFlags, FunctionFlags::Exec))
+ 		{
++			// Like UE1, a string as the last parameter takes the rest of the line ("say hello there")
++			int paramCount = 0;
++			for (UField* field = func->Children; field != nullptr; field = field->Next)
++			{
++				UProperty* prop = UObject::TryCast<UProperty>(field);
++				if (prop && AllFlags(prop->PropFlags, PropertyFlags::Parm) && !AllFlags(prop->PropFlags, PropertyFlags::ReturnParm))
++					paramCount++;
++			}
++
+ 			Array<ExpressionValue> vmArgs;
+ 			int argindex = 0;
+ 			for (UField* field = func->Children; field != nullptr; field = field->Next)
+@@ -2114,7 +2130,19 @@ bool Engine::ExecCommand(const Array<std::string>& args)
+ 					case ExpressionValueType::ValueInt: vmArgs.push_back(ExpressionValue::IntValue(std::atoi(arg.c_str()))); break;
+ 					case ExpressionValueType::ValueBool: vmArgs.push_back(ExpressionValue::BoolValue(arg == "1" || arg == "true")); break;
+ 					case ExpressionValueType::ValueFloat: vmArgs.push_back(ExpressionValue::FloatValue((float)std::atof(arg.c_str()))); break;
+-					case ExpressionValueType::ValueString: vmArgs.push_back(ExpressionValue::StringValue(arg)); break;
++					case ExpressionValueType::ValueString:
++						if (argindex + 1 == paramCount)
++						{
++							std::string rest = arg;
++							for (size_t i = 2 + argindex; i < args.size(); i++)
++								rest += " " + args[i];
++							vmArgs.push_back(ExpressionValue::StringValue(rest));
++						}
++						else
++						{
++							vmArgs.push_back(ExpressionValue::StringValue(arg));
++						}
++						break;
+ 					case ExpressionValueType::ValueName: vmArgs.push_back(ExpressionValue::NameValue(arg)); break;
+ 					default: LogMessage("Unsupported value type found in Engine.ExecCommand"); return false;
+ 					}
+diff --git a/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp b/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp
+index 8cb7e7de..82b3948e 100644
+--- a/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp
++++ b/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp
+@@ -282,11 +282,27 @@ void SDL3DisplayWindow::UnlockKeyboard()
+ 	// Disable raw keyboard scancode events (OnKeyDown/OnKeyUp/OnKeyChar should be called for keyboard input)
+ }
+ 
++#ifdef __ANDROID__
++// Plain keyboard without suggestions/autocorrect: composing text (Gboard predictions) would be
++// committed on top of the characters already sent to the game, duplicating them.
++static void StartAndroidTextInput(SDL_Window* window)
++{
++	const int TYPE_CLASS_TEXT = 0x00000001;
++	const int TYPE_TEXT_VARIATION_VISIBLE_PASSWORD = 0x00000090;
++	const int TYPE_TEXT_FLAG_NO_SUGGESTIONS = 0x00080000;
++	SDL_PropertiesID props = SDL_CreateProperties();
++	SDL_SetNumberProperty(props, SDL_PROP_TEXTINPUT_ANDROID_INPUTTYPE_NUMBER,
++		TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_VISIBLE_PASSWORD | TYPE_TEXT_FLAG_NO_SUGGESTIONS);
++	SDL_StartTextInputWithProperties(window, props);
++	SDL_DestroyProperties(props);
++}
++#endif
++
+ void SDL3DisplayWindow::SetTextInputActive(bool active)
+ {
+ #ifdef __ANDROID__
+ 	if (active)
+-		SDL_StartTextInput(Handle.window);
++		StartAndroidTextInput(Handle.window);
+ 	else
+ 		SDL_StopTextInput(Handle.window);
+ #endif
+@@ -299,7 +315,7 @@ void SDL3DisplayWindow::SetTextInputArea(int x, int y, int width, int height)
+ 	SDL_Rect rect = { x, y, width, height };
+ 	SDL_SetTextInputArea(Handle.window, &rect, 0);
+ 	if (SDL_TextInputActive(Handle.window))
+-		SDL_StartTextInput(Handle.window); // show the keyboard again for the new area
++		StartAndroidTextInput(Handle.window); // show the keyboard again for the new area
+ #endif
+ }
+ 
+-- 
+2.56.1.windows.2
+

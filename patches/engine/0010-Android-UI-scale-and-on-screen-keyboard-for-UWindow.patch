@@ -1,0 +1,345 @@
+From 4d162c7266ae6b12bb40b4006a1b0795f0d01c59 Mon Sep 17 00:00:00 2001
+From: ut99se-dev <dev@local>
+Date: Sun, 20 Dec 2026 23:29:59 -0300
+Subject: [PATCH 10/13] Android: UI scale and on-screen keyboard for UWindow
+
+UI scale: Canvas.uiscale becomes a float. On Android it defaults to the
+screen height / 540 rounded to 0.5 steps (2x on a 1080p phone), or the
+value of SURREAL_UI_SCALE set by the launcher. UWindow mouse coordinates
+are divided by the same factor so taps hit what is drawn.
+
+Keyboard: the soft keyboard also opens for the UWindow system console and
+for a focused UWindow edit box (read through script properties). Typed
+characters set UWindowEditBox.bKeyDown, since soft keyboards commit text
+without key events and KeyType ignores characters otherwise. The text
+area is passed to SDL_SetTextInputArea so Android pans it above the
+keyboard.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ SurrealEngine/Engine.cpp                      | 142 +++++++++++++++++-
+ SurrealEngine/Render/RenderCanvas.cpp         |  24 ++-
+ SurrealEngine/Render/RenderSubsystem.h        |   5 +-
+ .../include/surrealwidgets/core/widget.h      |   1 +
+ .../include/surrealwidgets/window/window.h    |   2 +
+ .../src/window/sdl3/sdl3_display_window.cpp   |  11 ++
+ .../src/window/sdl3/sdl3_display_window.h     |   1 +
+ 7 files changed, 176 insertions(+), 10 deletions(-)
+
+diff --git a/SurrealEngine/Engine.cpp b/SurrealEngine/Engine.cpp
+index 9ed9b6e8..801f953a 100644
+--- a/SurrealEngine/Engine.cpp
++++ b/SurrealEngine/Engine.cpp
+@@ -1622,6 +1622,100 @@ void Engine::CloseWindow()
+ 	window.reset();
+ }
+ 
++#ifdef __ANDROID__
++// UWindow (UT/Unreal script GUI) has no native class in SurrealEngine, so read its script
++// properties by name. Missing properties (other games/mods) simply read as null/false.
++static UObject* GetScriptObjectProperty(UObject* obj, const char* name)
++{
++	if (!obj)
++		return nullptr;
++	PropertyDataOffset offset = obj->GetPropertyDataOffset(name);
++	if (offset.DataOffset == ~(size_t)0)
++		return nullptr;
++	return obj->Value<UObject*>(offset);
++}
++
++static bool GetScriptBoolProperty(UObject* obj, const char* name)
++{
++	if (!obj)
++		return false;
++	PropertyDataOffset offset = obj->GetPropertyDataOffset(name);
++	if (offset.DataOffset == ~(size_t)0)
++		return false;
++	return obj->BoolValue(offset);
++}
++
++static void SetScriptBoolProperty(UObject* obj, const char* name, bool value)
++{
++	if (!obj)
++		return;
++	PropertyDataOffset offset = obj->GetPropertyDataOffset(name);
++	if (offset.DataOffset != ~(size_t)0)
++		obj->BoolValue(offset).Set(value);
++}
++
++// The UWindow edit box that currently takes typed text, if any
++static UObject* GetUWindowFocusedEditBox(UObject* console)
++{
++	if (!GetScriptBoolProperty(console, "bUWindowActive"))
++		return nullptr;
++	UObject* focus = GetScriptObjectProperty(GetScriptObjectProperty(console, "Root"), "KeyFocusWindow");
++	if (focus && focus->IsA("UWindowEditBox") &&
++		GetScriptBoolProperty(focus, "bCanEdit") &&
++		GetScriptBoolProperty(focus, "bHasKeyboardFocus") &&
++		GetScriptBoolProperty(focus, "bWindowVisible"))
++		return focus;
++	return nullptr;
++}
++
++static float GetScriptFloatProperty(UObject* obj, const char* name, float defaultValue)
++{
++	if (!obj)
++		return defaultValue;
++	PropertyDataOffset offset = obj->GetPropertyDataOffset(name);
++	if (offset.DataOffset == ~(size_t)0)
++		return defaultValue;
++	return obj->Value<float>(offset);
++}
++
++// Canvas-space rectangle of a UWindow window (WinLeft/WinTop are relative to the parent)
++static bool GetUWindowCanvasRect(UObject* console, UObject* win, float& x, float& y, float& w, float& h)
++{
++	if (!win)
++		return false;
++	w = GetScriptFloatProperty(win, "WinWidth", 0.0f);
++	h = GetScriptFloatProperty(win, "WinHeight", 0.0f);
++	x = 0.0f;
++	y = 0.0f;
++	for (UObject* cur = win; cur; cur = GetScriptObjectProperty(cur, "ParentWindow"))
++	{
++		x += GetScriptFloatProperty(cur, "WinLeft", 0.0f);
++		y += GetScriptFloatProperty(cur, "WinTop", 0.0f);
++	}
++	float guiScale = GetScriptFloatProperty(GetScriptObjectProperty(console, "Root"), "GUIScale", 1.0f);
++	if (guiScale > 0.0f)
++	{
++		x *= guiScale;
++		y *= guiScale;
++		w *= guiScale;
++		h *= guiScale;
++	}
++	return w > 0.0f && h > 0.0f;
++}
++
++static bool IsUWindowTextInputActive(UObject* console)
++{
++	if (!GetScriptBoolProperty(console, "bUWindowActive"))
++		return false;
++
++	// The UWindow system console window (` key) has an edit line that always takes keys
++	if (GetScriptBoolProperty(console, "bShowConsole"))
++		return true;
++
++	return GetUWindowFocusedEditBox(console) != nullptr;
++}
++#endif
++
+ void Engine::TickWindow()
+ {
+ 	if (window && engine->LaunchInfo.ue1Version > 219)
+@@ -1633,15 +1727,44 @@ void Engine::TickWindow()
+ 	}
+ 
+ #ifdef __ANDROID__
+-	// Only show the on-screen keyboard while the console/chat line is open.
++	// Only show the on-screen keyboard while text is being typed: the console/chat line,
++	// the UWindow system console or a focused UWindow edit box.
+ 	if (window)
+ 	{
+ 		static bool textInputActive = false;
+-		bool typing = console && console->bTyping();
++		static int areaX = -1, areaY = -1, areaW = -1, areaH = -1;
++		bool typing = console && (console->bTyping() || IsUWindowTextInputActive(console));
++		if (typing)
++		{
++			// Where the text is, so Android can keep it above the keyboard: the focused
++			// UWindow edit box, or else the console/chat line at the bottom of the screen.
++			int width = viewport->ViewportWidth();
++			int height = viewport->ViewportHeight();
++			float uiscale = render ? render->GetUIScale() : 1.0f;
++			int x = 0, w = width, h = (int)(24 * uiscale), y = height - h;
++			float ex, ey, ew, eh;
++			if (GetUWindowCanvasRect(console, GetUWindowFocusedEditBox(console), ex, ey, ew, eh))
++			{
++				x = (int)(ex * uiscale);
++				y = (int)(ey * uiscale);
++				w = (int)(ew * uiscale);
++				h = (int)(eh * uiscale);
++			}
++			if (x != areaX || y != areaY || w != areaW || h != areaH)
++			{
++				areaX = x;
++				areaY = y;
++				areaW = w;
++				areaH = h;
++				window->SetTextInputArea(x, y, w, h);
++			}
++		}
+ 		if (typing != textInputActive)
+ 		{
+ 			textInputActive = typing;
+ 			window->SetTextInputActive(typing);
++			if (!typing)
++				areaX = areaY = areaW = areaH = -1;
+ 		}
+ 	}
+ #endif
+@@ -1680,8 +1803,10 @@ void Engine::OnWindowMouseMove(const Point& pos)
+ 
+ 	if (engine->LaunchInfo.ue1Version > 219)
+ 	{
+-		viewport->WindowsMouseX() = (float)(pos.x * window->GetDpiScale());
+-		viewport->WindowsMouseY() = (float)(pos.y * window->GetDpiScale());
++		// UWindow works in canvas coordinates, which are scaled down by the UI scale
++		float uiscale = render ? render->GetUIScale() : 1.0f;
++		viewport->WindowsMouseX() = (float)(pos.x * window->GetDpiScale() / uiscale);
++		viewport->WindowsMouseY() = (float)(pos.y * window->GetDpiScale() / uiscale);
+ 	}
+ }
+ 
+@@ -1861,8 +1986,17 @@ void Engine::Key(std::string key)
+ 	if (Frame::RunState != FrameRunState::Running || playingAvi)
+ 		return;
+ 
++#ifdef __ANDROID__
++	// UWindowEditBox.KeyType only accepts a character while bKeyDown is set by a preceding
++	// KeyDown. Soft keyboards commit text without key events, so mark the key as down here.
++	UObject* editBox = GetUWindowFocusedEditBox(console);
++#endif
++
+ 	for (char c : key)
+ 	{
++#ifdef __ANDROID__
++		SetScriptBoolProperty(editBox, "bKeyDown", true);
++#endif
+ 		CallEvent(console, EventName::KeyType, { ExpressionValue::ByteValue(c) });
+ 	}
+ }
+diff --git a/SurrealEngine/Render/RenderCanvas.cpp b/SurrealEngine/Render/RenderCanvas.cpp
+index 0cb96fc8..61485bfe 100644
+--- a/SurrealEngine/Render/RenderCanvas.cpp
++++ b/SurrealEngine/Render/RenderCanvas.cpp
+@@ -9,6 +9,8 @@
+ #include "Packages/Engine/UCanvas.h"
+ #include "Packages/Engine/UConsole.h"
+ #include "Packages/Engine/Resources/UFont.h"
++#include <cmath>
++#include <cstdlib>
+ #include "Packages/Engine/Resources/UPalette.h"
+ #include "Packages/Engine/Resources/Level/UModel.h"
+ #include "Packages/Engine/Subsystems/USurrealAudioDevice.h"
+@@ -31,7 +33,19 @@ void RenderSubsystem::ResetCanvas()
+ 	// Scale the UI so it matches what you saw on a 1024x768 CRT monitor for Unreal and other older games.
+ 	// Assume 1280x960 for UT and newer.
+ 	int vertResolution = engine->LaunchInfo.ue1Version < 400 ? 768 : 960;
+-	Canvas.uiscale = std::max((engine->viewport->ViewportHeight() + vertResolution / 2) / vertResolution, 1);
++	Canvas.uiscale = (float)std::max((engine->viewport->ViewportHeight() + vertResolution / 2) / vertResolution, 1);
++#ifdef __ANDROID__
++	// Phone screens are small and dense: aim for a ~540 pixel tall canvas (rounded to 0.5 steps)
++	// unless SURREAL_UI_SCALE (set by the launcher) asks for a fixed factor.
++	static const float androidUIScale = []() {
++		const char* value = std::getenv("SURREAL_UI_SCALE");
++		return value ? (float)std::atof(value) : 0.0f;
++	}();
++	if (androidUIScale >= 1.0f)
++		Canvas.uiscale = androidUIScale;
++	else
++		Canvas.uiscale = std::max(std::round(engine->viewport->ViewportHeight() / 540.0f * 2.0f) * 0.5f, 1.0f);
++#endif
+ 
+ 	SceneNode frame;
+ 	Canvas.Frame.XB = 0;
+@@ -149,10 +163,10 @@ void RenderSubsystem::DrawActor(UActor* actor, bool WireFrame, bool ClearZ)
+ void RenderSubsystem::DrawClippedActor(UActor* actor, bool WireFrame, int X, int Y, int XB, int YB, bool ClearZ)
+ {
+ 	SceneNode frame;
+-	frame.XB = XB * Canvas.uiscale;
+-	frame.YB = YB * Canvas.uiscale;
+-	frame.X = X * Canvas.uiscale;
+-	frame.Y = Y * Canvas.uiscale;
++	frame.XB = (int)(XB * Canvas.uiscale);
++	frame.YB = (int)(YB * Canvas.uiscale);
++	frame.X = (int)(X * Canvas.uiscale);
++	frame.Y = (int)(Y * Canvas.uiscale);
+ 	frame.FX = (float)X * Canvas.uiscale;
+ 	frame.FY = (float)Y * Canvas.uiscale;
+ 	frame.FX2 = frame.FX * 0.5f;
+diff --git a/SurrealEngine/Render/RenderSubsystem.h b/SurrealEngine/Render/RenderSubsystem.h
+index cd5eb208..52ca8e2e 100644
+--- a/SurrealEngine/Render/RenderSubsystem.h
++++ b/SurrealEngine/Render/RenderSubsystem.h
+@@ -86,6 +86,9 @@ public:
+ 
+ 	VisibleFrame MainFrame;
+ 
++	// Pixels per 2D canvas unit (UWindow, HUD, console)
++	float GetUIScale() const { return Canvas.uiscale; }
++
+ private:
+ 	void DrawScene();
+ 
+@@ -106,7 +109,7 @@ private:
+ 
+ 	struct
+ 	{
+-		int uiscale = 1;
++		float uiscale = 1.0f; // 2D canvas scale: canvas coordinates * uiscale = pixels
+ 		int fps = 0;
+ 		int framesDrawn = 0;
+ 		uint64_t startFPSTime = 0;
+diff --git a/SurrealWidgets/include/surrealwidgets/core/widget.h b/SurrealWidgets/include/surrealwidgets/core/widget.h
+index 7c0a3f8a..34ba12bc 100644
+--- a/SurrealWidgets/include/surrealwidgets/core/widget.h
++++ b/SurrealWidgets/include/surrealwidgets/core/widget.h
+@@ -94,6 +94,7 @@ public:
+ 	void SetWindowCaptionTextColor(const Colorf& color);
+ 	void SetWindowResizable(const bool enable) const { Window()->DispWindow->SetWindowResizable(enable); }
+ 	void SetTextInputActive(const bool active) const { Window()->DispWindow->SetTextInputActive(active); }
++	void SetTextInputArea(int x, int y, int width, int height) const { Window()->DispWindow->SetTextInputArea(x, y, width, height); }
+ 	void SetWindowMinSize(const int width, const int height) const { Window()->DispWindow->SetWindowMinSize(width, height); }
+ 	void SetWindowMaxSize(const int width, const int height) const { Window()->DispWindow->SetWindowMaxSize(width, height); }
+ 
+diff --git a/SurrealWidgets/include/surrealwidgets/window/window.h b/SurrealWidgets/include/surrealwidgets/window/window.h
+index e01a0d9b..f1117a0a 100644
+--- a/SurrealWidgets/include/surrealwidgets/window/window.h
++++ b/SurrealWidgets/include/surrealwidgets/window/window.h
+@@ -340,6 +340,8 @@ public:
+ 	virtual void ShowCursor(bool enable) = 0;
+ 	// Shows/hides the on-screen keyboard on platforms that have one. Default: no-op.
+ 	virtual void SetTextInputActive(bool active) { }
++	// Screen area (device pixels) of the text being edited; used to keep it above the on-screen keyboard
++	virtual void SetTextInputArea(int x, int y, int width, int height) { }
+ 	virtual void LockKeyboard() = 0;
+ 	virtual void UnlockKeyboard() = 0;
+ 	virtual void LockCursor() = 0;
+diff --git a/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp b/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp
+index 83957240..8cb7e7de 100644
+--- a/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp
++++ b/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp
+@@ -292,6 +292,17 @@ void SDL3DisplayWindow::SetTextInputActive(bool active)
+ #endif
+ }
+ 
++void SDL3DisplayWindow::SetTextInputArea(int x, int y, int width, int height)
++{
++#ifdef __ANDROID__
++	// Android places its hidden edit view here; the system pans the window so it stays visible
++	SDL_Rect rect = { x, y, width, height };
++	SDL_SetTextInputArea(Handle.window, &rect, 0);
++	if (SDL_TextInputActive(Handle.window))
++		SDL_StartTextInput(Handle.window); // show the keyboard again for the new area
++#endif
++}
++
+ void SDL3DisplayWindow::LockCursor()
+ {
+ 	SDL_CaptureMouse(true);
+diff --git a/SurrealWidgets/src/window/sdl3/sdl3_display_window.h b/SurrealWidgets/src/window/sdl3/sdl3_display_window.h
+index 05dc079c..a0a952d6 100644
+--- a/SurrealWidgets/src/window/sdl3/sdl3_display_window.h
++++ b/SurrealWidgets/src/window/sdl3/sdl3_display_window.h
+@@ -29,6 +29,7 @@ public:
+ 	void Activate() override;
+ 	void ShowCursor(bool enable) override;
+ 	void SetTextInputActive(bool active) override;
++	void SetTextInputArea(int x, int y, int width, int height) override;
+ 	void LockKeyboard() override;
+ 	void UnlockKeyboard() override;
+ 	void LockCursor() override;
+-- 
+2.56.1.windows.2
+

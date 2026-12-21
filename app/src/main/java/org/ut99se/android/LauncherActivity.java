@@ -1,0 +1,347 @@
+package org.ut99se.android;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Game library: import UE1 games (folder or ZIP) and launch them with SurrealEngine.
+ * Several installs can live side by side (UT 436, UT 469, Unreal Gold, ...).
+ */
+public class LauncherActivity extends Activity {
+
+    private static final int REQUEST_FOLDER = 1;
+    private static final int REQUEST_ZIP = 2;
+
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final Handler main = new Handler(Looper.getMainLooper());
+
+    private EnginePaths paths;
+    private Settings settings;
+    private LinearLayout gameList;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        paths = new EnginePaths(this);
+        settings = new Settings(this);
+        try {
+            paths.prepare(this);
+        } catch (IOException e) {
+            showMessage("Error", "No se pudo preparar el almacenamiento: " + e.getMessage());
+        }
+        setContentView(buildLayout());
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        refreshList();
+        showLastEngineError();
+    }
+
+    @Override
+    protected void onDestroy() {
+        worker.shutdownNow();
+        super.onDestroy();
+    }
+
+    // ---------------------------------------------------------------- UI
+
+    private View buildLayout() {
+        int pad = dp(16);
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(pad, pad, pad, pad);
+        root.setBackgroundColor(Color.rgb(18, 18, 22));
+
+        TextView title = new TextView(this);
+        title.setText("UT99 SE");
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 26);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        root.addView(title);
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Unreal Tournament y Unreal Gold con SurrealEngine. Importa tus propios datos del juego.");
+        subtitle.setTextColor(Color.LTGRAY);
+        subtitle.setPadding(0, dp(4), 0, dp(12));
+        root.addView(subtitle);
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        Button importFolder = new Button(this);
+        importFolder.setText("Importar carpeta");
+        importFolder.setOnClickListener(v -> pickFolder());
+        Button importZip = new Button(this);
+        importZip.setText("Importar ZIP");
+        importZip.setOnClickListener(v -> pickZip());
+        buttons.addView(importFolder, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        buttons.addView(importZip, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        root.addView(buttons);
+
+        TextView hint = new TextView(this);
+        hint.setText("También puedes copiar una carpeta del juego a:\n" + paths.library.getAbsolutePath());
+        hint.setTextColor(Color.GRAY);
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        hint.setPadding(0, dp(8), 0, dp(8));
+        root.addView(hint);
+
+        LinearLayout prefsRow = new LinearLayout(this);
+        prefsRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button uiScale = new Button(this);
+        uiScale.setText("Tamaño de interfaz: " + settings.uiScaleLabel());
+        uiScale.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Tamaño de interfaz")
+                .setSingleChoiceItems(Settings.UI_SCALE_LABELS, indexOf(Settings.UI_SCALE_VALUES, settings.uiScale()), (d, which) -> {
+                    settings.setUiScale(Settings.UI_SCALE_VALUES[which]);
+                    uiScale.setText("Tamaño de interfaz: " + settings.uiScaleLabel());
+                    d.dismiss();
+                })
+                .show());
+        Button opacity = new Button(this);
+        opacity.setText("Controles: " + settings.overlayOpacity() + "%");
+        opacity.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("Opacidad de los controles táctiles")
+                .setSingleChoiceItems(Settings.OVERLAY_OPACITY_LABELS, indexOf(Settings.OVERLAY_OPACITY_VALUES, settings.overlayOpacity()), (d, which) -> {
+                    settings.setOverlayOpacity(Settings.OVERLAY_OPACITY_VALUES[which]);
+                    opacity.setText("Controles: " + settings.overlayOpacity() + "%");
+                    d.dismiss();
+                })
+                .show());
+        prefsRow.addView(uiScale, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        prefsRow.addView(opacity, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        root.addView(prefsRow);
+
+        ScrollView scroll = new ScrollView(this);
+        gameList = new LinearLayout(this);
+        gameList.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(gameList);
+        root.addView(scroll, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1));
+        return root;
+    }
+
+    private void refreshList() {
+        gameList.removeAllViews();
+        List<GameInstall> games = GameInstall.scan(paths.library);
+        if (games.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("Todavía no hay juegos importados.");
+            empty.setTextColor(Color.LTGRAY);
+            empty.setPadding(0, dp(24), 0, 0);
+            empty.setGravity(Gravity.CENTER_HORIZONTAL);
+            gameList.addView(empty);
+            return;
+        }
+        for (GameInstall game : games) {
+            gameList.addView(buildGameCard(game));
+        }
+    }
+
+    private View buildGameCard(GameInstall game) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(12), dp(12), dp(12), dp(12));
+        card.setBackgroundColor(Color.rgb(34, 34, 42));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.setMargins(0, dp(6), 0, dp(6));
+        card.setLayoutParams(lp);
+
+        File folder = game.root.getParentFile() != null && !game.root.getParentFile().equals(paths.library)
+                ? game.root.getParentFile() : game.root;
+
+        TextView name = new TextView(this);
+        name.setText(folder.getName());
+        name.setTextColor(Color.WHITE);
+        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        card.addView(name);
+
+        TextView info = new TextView(this);
+        info.setText(game.describe());
+        info.setTextColor(game.isPlayable() ? Color.LTGRAY : Color.rgb(255, 180, 120));
+        info.setPadding(0, dp(4), 0, dp(8));
+        card.addView(info);
+
+        LinearLayout actions = new LinearLayout(this);
+        Button play = new Button(this);
+        play.setText("Jugar");
+        play.setEnabled(game.isPlayable());
+        play.setOnClickListener(v -> launch(game));
+        Button delete = new Button(this);
+        delete.setText("Eliminar");
+        delete.setOnClickListener(v -> confirmDelete(folder));
+        actions.addView(play);
+        actions.addView(delete);
+        card.addView(actions);
+        return card;
+    }
+
+    // ---------------------------------------------------------------- launch
+
+    private void launch(GameInstall game) {
+        //noinspection ResultOfMethodCallIgnored
+        paths.errorFile.delete();
+        Intent intent = new Intent(this, GameActivity.class);
+        intent.putExtra(GameActivity.EXTRA_GAME_DIR, game.root.getAbsolutePath());
+        intent.putExtra(GameActivity.EXTRA_UI_SCALE, settings.uiScale());
+        intent.putExtra(GameActivity.EXTRA_OVERLAY_OPACITY, settings.overlayOpacity());
+        startActivity(intent);
+    }
+
+    private void showLastEngineError() {
+        if (!paths.errorFile.isFile()) return;
+        String error = readText(paths.errorFile, 4000);
+        String log = tail(readText(new File(paths.errorFile.getPath() + ".log"), 200_000), 40);
+        //noinspection ResultOfMethodCallIgnored
+        paths.errorFile.delete();
+        showMessage("El motor se detuvo", error + (log.isEmpty() ? "" : "\n\nÚltimas líneas del log:\n" + log));
+    }
+
+    // ---------------------------------------------------------------- import
+
+    private void pickFolder() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        startActivityForResult(intent, REQUEST_FOLDER);
+    }
+
+    private void pickZip() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "application/zip", "application/x-zip-compressed", "application/octet-stream" });
+        startActivityForResult(intent, REQUEST_ZIP);
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        boolean isZip = requestCode == REQUEST_ZIP;
+        String label = isZip ? Importer.displayName(getContentResolver(), uri) : uri.getLastPathSegment();
+        File target = uniqueFolder(Importer.folderNameFor(label != null ? label : "juego"));
+        runImport(uri, isZip, target);
+    }
+
+    private void runImport(Uri uri, boolean isZip, File target) {
+        TextView status = new TextView(this);
+        status.setPadding(dp(24), dp(16), dp(24), dp(16));
+        status.setText("Preparando…");
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Importando " + target.getName())
+                .setView(status)
+                .setCancelable(false)
+                .show();
+
+        worker.execute(() -> {
+            String error = null;
+            File gameRoot = null;
+            try {
+                Importer importer = new Importer(getContentResolver(), (file, bytes) -> main.post(() ->
+                        status.setText(String.format(Locale.ROOT, "%.1f MB\n%s", bytes / 1048576.0, file))));
+                gameRoot = isZip ? importer.importZip(uri, target) : importer.importTree(uri, target);
+                if (gameRoot == null) error = "No se encontró la carpeta System dentro de lo importado.";
+            } catch (IOException | RuntimeException e) {
+                error = e.getMessage();
+            }
+            final String finalError = error;
+            if (finalError != null) Importer.deleteRecursively(target);
+            main.post(() -> {
+                dialog.dismiss();
+                refreshList();
+                if (finalError != null) showMessage("No se pudo importar", finalError);
+            });
+        });
+    }
+
+    private File uniqueFolder(String base) {
+        File candidate = new File(paths.library, base);
+        int n = 2;
+        while (candidate.exists()) candidate = new File(paths.library, base + " (" + n++ + ")");
+        return candidate;
+    }
+
+    private void confirmDelete(File folder) {
+        new AlertDialog.Builder(this)
+                .setTitle("Eliminar " + folder.getName())
+                .setMessage("Se borrará esta copia del juego del almacenamiento de la app.")
+                .setPositiveButton("Eliminar", (d, w) -> worker.execute(() -> {
+                    Importer.deleteRecursively(folder);
+                    main.post(this::refreshList);
+                }))
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private void showMessage(String title, String message) {
+        TextView text = new TextView(this);
+        text.setText(message);
+        text.setTextIsSelectable(true);
+        text.setPadding(dp(24), dp(16), dp(24), dp(16));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(text);
+        new AlertDialog.Builder(this).setTitle(title).setView(scroll).setPositiveButton("OK", null).show();
+    }
+
+    private static String readText(File file, int maxBytes) {
+        if (!file.isFile()) return "";
+        try (FileInputStream in = new FileInputStream(file)) {
+            long skip = Math.max(0, file.length() - maxBytes);
+            if (skip > 0 && in.skip(skip) != skip) return "";
+            byte[] data = new byte[(int) Math.min(maxBytes, file.length())];
+            int read = in.read(data);
+            return read > 0 ? new String(data, 0, read, StandardCharsets.UTF_8) : "";
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private static String tail(String text, int lines) {
+        String[] parts = text.split("\n");
+        int from = Math.max(0, parts.length - lines);
+        String[] last = new String[parts.length - from];
+        System.arraycopy(parts, from, last, 0, last.length);
+        return TextUtils.join("\n", last);
+    }
+
+    private static int indexOf(String[] values, String value) {
+        for (int i = 0; i < values.length; i++) if (values[i].equals(value)) return i;
+        return 0;
+    }
+
+    private static int indexOf(int[] values, int value) {
+        for (int i = 0; i < values.length; i++) if (values[i] == value) return i;
+        return 0;
+    }
+
+    private int dp(int value) {
+        return Math.round(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, getResources().getDisplayMetrics()));
+    }
+}

@@ -1,0 +1,124 @@
+From 4a1019cf25443bbb4fa5c371dfdcb6bbd6867e94 Mon Sep 17 00:00:00 2001
+From: ut99se-dev <dev@local>
+Date: Sun, 20 Dec 2026 23:03:44 -0300
+Subject: [PATCH 07/13] Android: JNI entry points for the touch overlay to
+ inject look, mouse buttons and wheel
+
+Relative motion is pushed as SDL events because SDL clamps relative motion to the
+window when relative mouse mode is off, which would stop mouse look at the edge.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ SurrealEngine/Android/AndroidMain.cpp         | 64 +++++++++++++++++++
+ .../src/window/sdl3/sdl3_display_window.cpp   |  5 ++
+ 2 files changed, 69 insertions(+)
+
+diff --git a/SurrealEngine/Android/AndroidMain.cpp b/SurrealEngine/Android/AndroidMain.cpp
+index 3c415810..b784edfa 100644
+--- a/SurrealEngine/Android/AndroidMain.cpp
++++ b/SurrealEngine/Android/AndroidMain.cpp
+@@ -74,6 +74,70 @@ extern "C" JNIEXPORT jboolean JNICALL Java_org_ut99se_android_TouchOverlay_nativ
+ 	return SurrealWidgets_IsCursorLocked() ? JNI_TRUE : JNI_FALSE;
+ }
+ 
++extern "C" Uint32 SurrealWidgets_GetInputWindowID();
++
++// The touch overlay injects mouse input as SDL events (SDL_PushEvent is thread safe).
++// Relative motion is pushed directly instead of going through SDL's Android mouse path,
++// because SDL clamps relative motion to the window when relative mouse mode is off,
++// which would stop mouse look at the screen edge.
++static SDL_WindowID OverlayTargetWindow()
++{
++	SDL_WindowID id = SurrealWidgets_GetInputWindowID();
++	if (id == 0)
++	{
++		SDL_Window* focus = SDL_GetKeyboardFocus();
++		id = focus ? SDL_GetWindowID(focus) : 0;
++	}
++	return id;
++}
++
++extern "C" JNIEXPORT void JNICALL Java_org_ut99se_android_TouchOverlay_nativeLook(JNIEnv*, jclass, jint dx, jint dy)
++{
++	SDL_WindowID id = OverlayTargetWindow();
++	if (id == 0 || (dx == 0 && dy == 0))
++		return;
++	SDL_Event e = {};
++	e.type = SDL_EVENT_MOUSE_MOTION;
++	e.motion.timestamp = SDL_GetTicksNS();
++	e.motion.windowID = id;
++	SDL_GetMouseState(&e.motion.x, &e.motion.y);
++	e.motion.xrel = (float)dx;
++	e.motion.yrel = (float)dy;
++	SDL_PushEvent(&e);
++}
++
++extern "C" JNIEXPORT void JNICALL Java_org_ut99se_android_TouchOverlay_nativeMouseButton(JNIEnv*, jclass, jint button, jboolean down)
++{
++	SDL_WindowID id = OverlayTargetWindow();
++	if (id == 0)
++		return;
++	SDL_Event e = {};
++	e.type = down ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
++	e.button.timestamp = SDL_GetTicksNS();
++	e.button.windowID = id;
++	e.button.button = (Uint8)button; // SDL_BUTTON_LEFT = 1, SDL_BUTTON_RIGHT = 3
++	e.button.down = down;
++	e.button.clicks = 1;
++	SDL_GetMouseState(&e.button.x, &e.button.y);
++	SDL_PushEvent(&e);
++}
++
++extern "C" JNIEXPORT void JNICALL Java_org_ut99se_android_TouchOverlay_nativeMouseWheel(JNIEnv*, jclass, jint direction)
++{
++	SDL_WindowID id = OverlayTargetWindow();
++	if (id == 0 || direction == 0)
++		return;
++	SDL_Event e = {};
++	e.type = SDL_EVENT_MOUSE_WHEEL;
++	e.wheel.timestamp = SDL_GetTicksNS();
++	e.wheel.windowID = id;
++	e.wheel.y = (float)direction; // > 0 = wheel up, < 0 = wheel down
++	e.wheel.integer_y = direction;
++	e.wheel.direction = SDL_MOUSEWHEEL_NORMAL;
++	SDL_GetMouseState(&e.wheel.mouse_x, &e.wheel.mouse_y);
++	SDL_PushEvent(&e);
++}
++
+ int main(int argc, char** argv)
+ {
+ 	RedirectStdioToLogcat();
+diff --git a/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp b/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp
+index 8d3e396e..d3dd76b8 100644
+--- a/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp
++++ b/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp
+@@ -14,7 +14,10 @@
+ // Read by the Java touch overlay (via JNI in AndroidMain.cpp): true while the game has the
+ // cursor locked (gameplay), false while a menu uses an absolute mouse cursor.
+ static std::atomic<bool> AndroidCursorLocked{ false };
++static std::atomic<Uint32> AndroidInputWindowID{ 0 };
+ extern "C" bool SurrealWidgets_IsCursorLocked() { return AndroidCursorLocked.load(); }
++// Window that should receive input injected by the touch overlay (the last one that locked/unlocked the cursor).
++extern "C" Uint32 SurrealWidgets_GetInputWindowID() { return AndroidInputWindowID.load(); }
+ #endif
+ 
+ namespace
+@@ -294,6 +297,7 @@ void SDL3DisplayWindow::LockCursor()
+ 	CursorLocked = true;
+ #ifdef __ANDROID__
+ 	AndroidCursorLocked = true;
++	AndroidInputWindowID = SDL_GetWindowID(Handle.window);
+ #endif
+ }
+ 
+@@ -303,6 +307,7 @@ void SDL3DisplayWindow::UnlockCursor()
+ 	CursorLocked = false;
+ #ifdef __ANDROID__
+ 	AndroidCursorLocked = false;
++	AndroidInputWindowID = SDL_GetWindowID(Handle.window);
+ #endif
+ }
+ 
+-- 
+2.56.1.windows.2
+

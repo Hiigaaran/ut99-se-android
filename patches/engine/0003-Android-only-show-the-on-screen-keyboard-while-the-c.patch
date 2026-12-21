@@ -1,0 +1,117 @@
+From 6b014cb58527981ec186ea4011a31ebe000538e6 Mon Sep 17 00:00:00 2001
+From: ut99se-dev <dev@local>
+Date: Sun, 20 Dec 2026 23:02:37 -0300
+Subject: [PATCH 03/13] Android: only show the on-screen keyboard while the
+ console is typing
+
+SDL_StartTextInput opens the soft keyboard on Android, so it is no longer called at
+window creation there. DisplayWindow gets SetTextInputActive() (no-op by default) and
+Engine::TickWindow toggles it from UConsole::bTyping.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ SurrealEngine/Engine.cpp                           | 14 ++++++++++++++
+ .../include/surrealwidgets/core/widget.h           |  1 +
+ .../include/surrealwidgets/window/window.h         |  2 ++
+ .../src/window/sdl3/sdl3_display_window.cpp        | 14 ++++++++++++++
+ .../src/window/sdl3/sdl3_display_window.h          |  1 +
+ 5 files changed, 32 insertions(+)
+
+diff --git a/SurrealEngine/Engine.cpp b/SurrealEngine/Engine.cpp
+index 0d28bdeb..213f0206 100644
+--- a/SurrealEngine/Engine.cpp
++++ b/SurrealEngine/Engine.cpp
+@@ -1625,6 +1625,20 @@ void Engine::TickWindow()
+ 			window->LockCursor();
+ 	}
+ 
++#ifdef __ANDROID__
++	// Only show the on-screen keyboard while the console/chat line is open.
++	if (window)
++	{
++		static bool textInputActive = false;
++		bool typing = console && console->bTyping();
++		if (typing != textInputActive)
++		{
++			textInputActive = typing;
++			window->SetTextInputActive(typing);
++		}
++	}
++#endif
++
+ 	InputEvent(IK_MouseX, IST_Axis, 0);
+ 	InputEvent(IK_MouseY, IST_Axis, 0);
+ 
+diff --git a/SurrealWidgets/include/surrealwidgets/core/widget.h b/SurrealWidgets/include/surrealwidgets/core/widget.h
+index 092b8a97..7c0a3f8a 100644
+--- a/SurrealWidgets/include/surrealwidgets/core/widget.h
++++ b/SurrealWidgets/include/surrealwidgets/core/widget.h
+@@ -93,6 +93,7 @@ public:
+ 	void SetWindowCaptionColor(const Colorf& color);
+ 	void SetWindowCaptionTextColor(const Colorf& color);
+ 	void SetWindowResizable(const bool enable) const { Window()->DispWindow->SetWindowResizable(enable); }
++	void SetTextInputActive(const bool active) const { Window()->DispWindow->SetTextInputActive(active); }
+ 	void SetWindowMinSize(const int width, const int height) const { Window()->DispWindow->SetWindowMinSize(width, height); }
+ 	void SetWindowMaxSize(const int width, const int height) const { Window()->DispWindow->SetWindowMaxSize(width, height); }
+ 
+diff --git a/SurrealWidgets/include/surrealwidgets/window/window.h b/SurrealWidgets/include/surrealwidgets/window/window.h
+index 074f5025..e01a0d9b 100644
+--- a/SurrealWidgets/include/surrealwidgets/window/window.h
++++ b/SurrealWidgets/include/surrealwidgets/window/window.h
+@@ -338,6 +338,8 @@ public:
+ 	virtual void Hide() = 0;
+ 	virtual void Activate() = 0;
+ 	virtual void ShowCursor(bool enable) = 0;
++	// Shows/hides the on-screen keyboard on platforms that have one. Default: no-op.
++	virtual void SetTextInputActive(bool active) { }
+ 	virtual void LockKeyboard() = 0;
+ 	virtual void UnlockKeyboard() = 0;
+ 	virtual void LockCursor() = 0;
+diff --git a/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp b/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp
+index 5dfaca1f..0ca90a31 100644
+--- a/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp
++++ b/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp
+@@ -38,7 +38,11 @@ SDL3DisplayWindow::SDL3DisplayWindow(DisplayWindowHost* windowHost, WidgetType t
+ 			throw std::runtime_error(std::string("Unable to create SDL window:") + SDL_GetError());
+ 	}
+ 
++#ifndef __ANDROID__
+ 	SDL_StartTextInput(Handle.window);
++#endif
++	// On Android SDL_StartTextInput opens the on-screen keyboard, so it is only enabled
++	// while the engine asks for text (see SetTextInputActive / Engine::TickWindow).
+ 
+ 	WindowList[SDL_GetWindowID(Handle.window)] = this;
+ }
+@@ -220,6 +224,16 @@ void SDL3DisplayWindow::UnlockKeyboard()
+ 	// Disable raw keyboard scancode events (OnKeyDown/OnKeyUp/OnKeyChar should be called for keyboard input)
+ }
+ 
++void SDL3DisplayWindow::SetTextInputActive(bool active)
++{
++#ifdef __ANDROID__
++	if (active)
++		SDL_StartTextInput(Handle.window);
++	else
++		SDL_StopTextInput(Handle.window);
++#endif
++}
++
+ void SDL3DisplayWindow::LockCursor()
+ {
+ 	SDL_CaptureMouse(true);
+diff --git a/SurrealWidgets/src/window/sdl3/sdl3_display_window.h b/SurrealWidgets/src/window/sdl3/sdl3_display_window.h
+index 795e75e6..6ef573f1 100644
+--- a/SurrealWidgets/src/window/sdl3/sdl3_display_window.h
++++ b/SurrealWidgets/src/window/sdl3/sdl3_display_window.h
+@@ -28,6 +28,7 @@ public:
+ 	void Hide() override;
+ 	void Activate() override;
+ 	void ShowCursor(bool enable) override;
++	void SetTextInputActive(bool active) override;
+ 	void LockKeyboard() override;
+ 	void UnlockKeyboard() override;
+ 	void LockCursor() override;
+-- 
+2.56.1.windows.2
+

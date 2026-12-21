@@ -1,0 +1,96 @@
+plugins {
+    id 'com.android.application'
+}
+
+def surrealResourcesDir = rootProject.file('engine/Resources')
+def generatedAssetsDir = layout.buildDirectory.dir('generated/surreal-assets')
+
+// SurrealEngine reads its UI fonts/themes from SurrealEngine.pk3 (a zip of engine/Resources).
+// On desktop it is produced by the zipdir host tool; here Gradle zips it into the APK assets.
+def packSurrealResources = tasks.register('packSurrealResources', Zip) {
+    from surrealResourcesDir
+    archiveFileName = 'SurrealEngine.pk3'
+    destinationDirectory = generatedAssetsDir
+    preserveFileTimestamps = false
+    reproducibleFileOrder = true
+}
+
+android {
+    namespace 'org.ut99se.android'
+    compileSdk 36
+    ndkVersion '29.0.14206865'
+
+    // Fixed debug key shared by every build environment, so APKs from different machines
+    // can be installed over each other (no INSTALL_FAILED_UPDATE_INCOMPATIBLE).
+    signingConfigs {
+        ut99se {
+            storeFile rootProject.file('keystore/ut99se-debug.keystore')
+            storePassword 'android'
+            keyAlias 'ut99se'
+            keyPassword 'android'
+        }
+    }
+
+    defaultConfig {
+        applicationId 'org.ut99se.android'
+        minSdk 29
+        targetSdk 36
+        versionCode 4
+        versionName '0.3.1'
+
+        ndk {
+            abiFilters 'arm64-v8a', 'x86_64'
+        }
+
+        externalNativeBuild {
+            cmake {
+                abiFilters 'arm64-v8a', 'x86_64'
+                arguments '-DANDROID_STL=c++_shared'
+                targets 'main'
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            signingConfig signingConfigs.ut99se
+            // Native code is always optimized: the engine is unplayable at -O0.
+            externalNativeBuild {
+                cmake {
+                    arguments '-DCMAKE_BUILD_TYPE=Release'
+                }
+            }
+        }
+        release {
+            minifyEnabled false
+            shrinkResources false
+            signingConfig signingConfigs.ut99se
+        }
+    }
+
+    sourceSets {
+        main {
+            assets.srcDirs += [generatedAssetsDir]
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version '3.31.6'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging false
+        }
+    }
+}
+
+tasks.named('preBuild') { dependsOn packSurrealResources }

@@ -1,2 +1,148 @@
-# ut99-se-android
-el objetivo de este proyecto es tener un APK final que pueda incorporar todas las versiones posibles y que se sigan desarrollando con parches y demases de UT99
+# UT99 SE Android
+
+El objetivo de este proyecto es un APK para Android que pueda correr **todas las versiones posibles de
+Unreal Tournament (UT99)** y **Unreal Gold**, y que siga creciendo con parches y mods. Usa una versión
+modificada de [SurrealEngine](https://github.com/dpjudas/SurrealEngine), una reimplementación libre del
+motor Unreal Engine 1, con render por Vulkan.
+
+El APK **no incluye datos del juego**: cada persona importa los archivos de su propia copia de UT99 o
+Unreal Gold.
+
+> Estado: **pre-alpha (0.3.x)**. Funciona y se puede jugar contra bots, pero falta el multijugador y hay
+> errores conocidos (ver abajo). Probado en el emulador de Android Studio con un perfil parecido a un
+> Samsung Galaxy S26 (2340×1080, Android 16, x86_64). Aún no se ha probado en un teléfono físico.
+
+## Capturas
+
+| | |
+|---|---|
+| ![Launcher](docs/images/launcher.jpg) | ![Partida de UT con los controles táctiles](docs/images/ut-match.jpg) |
+| Launcher: importar juegos, tamaño de interfaz y opacidad de los controles | UT99: partida con los controles táctiles |
+| ![Menú de UT escalado](docs/images/ut-menu-preferences.jpg) | ![Chat en partida](docs/images/ut-chat.jpg) |
+| Menús UWindow escalados 2x para pantallas de teléfono | Chat en partida |
+| ![Teclado en pantalla para el chat](docs/images/ut-chat-keyboard.jpg) | ![Intro de UT](docs/images/ut-intro.jpg) |
+| Teclado en pantalla para el chat y la consola | Intro de UT99 |
+| ![Nuevo juego en Unreal Gold](docs/images/ug-new-game.jpg) | ![Partida de Unreal Gold](docs/images/ug-match.jpg) |
+| Unreal Gold: menú y nuevo juego | Unreal Gold: campaña (Vortex Rikers) |
+
+## Qué funciona (v0.3.1)
+
+- **Juegos.** Unreal Tournament (paquetes v432 o superior, probado con 436) y Unreal Gold (225–227).
+  Se pueden instalar los dos a la vez.
+- **Importar datos.** Desde una carpeta o un ZIP con el selector de archivos de Android. También se
+  puede copiar la carpeta del juego a `Android/data/org.ut99se.android/files/games`.
+- **Render Vulkan 1.2** a unos 60 FPS en el emulador:
+  - rotación de pantalla correcta;
+  - la superficie Vulkan se recrea al volver a la app (Home y volver ya no la cierra).
+- **Texturas.** Si la GPU no soporta texturas comprimidas BC1/BC2/BC3 (DXT, lo normal en Mali y Adreno)
+  ni RGB de 24 bits, se convierten a RGBA8 en la CPU. Para probar esa conversión en una GPU que sí las
+  soporta: `SURREAL_FORCE_TEXTURE_DECOMPRESS=1`.
+- **Interfaz escalada.** Los menús UWindow se escalan automáticamente (2x a 1080p). Hay ajuste manual
+  en el launcher: Auto, 1x, 2x, 3x, 4x.
+- **Controles táctiles:**
+  - stick virtual para moverse y arrastre para mirar;
+  - botones FIRE, ALT, JUMP, DUCK, NEXT (siguiente arma), CHAT, CON (consola) y MENU;
+  - los botones se ubican sin tapar el HUD de UT ni de Unreal y respetan el notch;
+  - en los menús, el toque funciona como mouse;
+  - los controles se ocultan si se conecta un gamepad o un mouse.
+- **Teclado en pantalla** para el chat (`say`), la consola de UWindow y los campos de texto de los
+  menús.
+- **Botón Atrás de Android** = Escape: abre y cierra el menú del juego.
+- **Gamepad** (SDL3): sticks, gatillos y botones mapeados. Todavía sin probar con un control real.
+
+## Errores conocidos y pendientes
+
+- **Memoria en UT.** La memoria nativa crece unos 6 MB/min durante un botmatch (761 → 824 MB en 10
+  minutos). En Unreal Gold se mantiene estable.
+- **DM-Deck16][** muestra polígonos negros grandes.
+- **Configuración de Practice Session.** No se guarda entre una sesión y otra.
+- **BC6H/BC7.** Estas texturas (usadas por algunos packs de alta resolución) no tienen conversión en
+  la CPU: se ven blancas en GPUs sin soporte BC.
+
+## Hoja de ruta
+
+1. APK funcional validado con pruebas visuales y de ejecución (en curso).
+2. Multijugador.
+3. Soporte de UT99 v400 y posteriores.
+
+## Instalar
+
+1. Descarga el APK desde [Releases](https://github.com/Hiigaaran/ut99-se-android/releases) o desde los
+   artefactos de [Actions](https://github.com/Hiigaaran/ut99-se-android/actions).
+2. Instálalo. Requisitos:
+   - Android 10 o superior;
+   - procesador arm64-v8a o x86_64;
+   - GPU con Vulkan 1.2.
+3. En el launcher, toca **Importar carpeta** o **Importar ZIP** y elige la carpeta de tu instalación
+   de UT99 o Unreal Gold. Debe incluir `System`, `Maps`, `Textures`, `Sounds` y `Music`.
+4. Toca **Jugar**.
+
+## Compilar
+
+Se necesita lo siguiente:
+- JDK 21;
+- Android SDK con platform 36;
+- NDK `29.0.14206865`;
+- CMake `3.31.6`.
+
+```sh
+./gradlew assembleDebug
+# APK: app/build/outputs/apk/debug/app-debug.apk
+```
+
+El motor (`engine/`) y SDL3 (`third_party/SDL3/`) están incluidos en el repositorio, así que no hay
+submódulos que descargar.
+
+### Releases
+
+[GitHub Actions](.github/workflows/android.yml) compila el APK en cada push y en cada pull request.
+Para publicar una versión, sube un tag con la versión del `app/build.gradle`:
+
+```sh
+git tag v0.3.1
+git push origin v0.3.1
+```
+
+El workflow crea el release y adjunta `ut99se-0.3.1.apk`.
+
+> El APK se firma con `keystore/ut99se-debug.keystore`. Esa llave es pública y sirve **solo para
+> builds de desarrollo**: permite instalar una versión encima de otra, pero cualquiera puede firmar con
+> ella. Antes de una distribución pública (por ejemplo, en una tienda) hay que cambiarla por una llave
+> privada guardada como secreto del repositorio.
+
+## Estructura
+
+| Carpeta | Contenido |
+|---|---|
+| `app/` | App Android: launcher, importador, actividad del juego (SDLActivity) y controles táctiles |
+| `engine/` | SurrealEngine modificado para Android. [`engine/UPSTREAM.md`](engine/UPSTREAM.md) lista el commit base y los cambios |
+| `third_party/SDL3/` | SDL 3.4.22, sin modificar |
+| `patches/engine/` | Los cambios al motor como parches `git format-patch` sobre upstream |
+| `docs/images/` | Capturas |
+| `keystore/` | Llave de firma de desarrollo |
+
+## Créditos
+
+- **[SurrealEngine](https://github.com/dpjudas/SurrealEngine)** de Magnus Norddahl (dpjudas), Lupert
+  Everett y colaboradores. Es el motor que corre los juegos; este proyecto es un port a Android de su
+  código.
+  - Los cambios para Android se hicieron con ayuda de IA. Por eso, siguiendo la regla
+    "No AI Code" de SurrealEngine, viven solo en este fork y no se envían como pull request al
+    proyecto original.
+  - Los detalles están en [`engine/UPSTREAM.md`](engine/UPSTREAM.md).
+- **[UT99-Android](https://github.com/Andiweli/UT99-Android)** de Andiweli, port de UT99 a Android. Se
+  usó como referencia y guía para este proyecto: launcher, importación de datos y controles táctiles.
+  Los gráficos de los controles de este repositorio son propios y no vienen de ese proyecto.
+- **[SDL](https://github.com/libsdl-org/SDL)** (zlib), **[OpenAL Soft](https://github.com/kcat/openal-soft)**
+  (LGPL) y las demás bibliotecas incluidas en `engine/Thirdparty`, cada una con su licencia (ver
+  `engine/LICENSE.md`).
+- Unreal, Unreal Tournament y Unreal Gold son marcas de Epic Games. Este proyecto no está afiliado a
+  Epic Games ni a Digital Extremes y no distribuye contenido de los juegos.
+
+## Licencia
+
+- El código propio de este repositorio (la app Android en `app/` y los scripts de build) está bajo la
+  licencia [Apache 2.0](LICENSE).
+- `engine/` mantiene la licencia de SurrealEngine ([`engine/LICENSE.md`](engine/LICENSE.md)), con las
+  licencias de sus bibliotecas.
+- `third_party/SDL3/` mantiene la licencia zlib de SDL.

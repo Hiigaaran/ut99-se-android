@@ -1,0 +1,341 @@
+From 39077ae88881e39c83f4f16d3394a09acd88e643 Mon Sep 17 00:00:00 2001
+From: ut99se-dev <dev@local>
+Date: Mon, 21 Dec 2026 00:41:52 -0300
+Subject: [PATCH 13/13] Android: CPU texture decode fallback and whole UI scale
+ factors
+
+- Vulkan UploadManager checks vkGetPhysicalDeviceFormatProperties for each
+  texture format. BC1/BC2/BC3 (DXT) and 24-bit RGB textures the GPU can't
+  sample are converted to RGBA8 on the CPU (most Android GPUs have no BC
+  support). SURREAL_FORCE_TEXTURE_DECOMPRESS=1 forces the BC path for
+  testing on GPUs that do support it. BC6H/BC7 have no CPU decoder yet and
+  are drawn white when unsupported.
+- UI scale is rounded to whole factors: fractional factors put font and
+  UWindow texels between pixels and look blurry.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ SurrealEngine/Render/RenderCanvas.cpp         |   9 +-
+ .../RenderDevice/Vulkan/TextureUploader.cpp   | 143 ++++++++++++++++++
+ .../RenderDevice/Vulkan/TextureUploader.h     |  28 ++++
+ .../RenderDevice/Vulkan/UploadManager.cpp     |  36 ++++-
+ .../RenderDevice/Vulkan/UploadManager.h       |   6 +
+ 5 files changed, 215 insertions(+), 7 deletions(-)
+
+diff --git a/SurrealEngine/Render/RenderCanvas.cpp b/SurrealEngine/Render/RenderCanvas.cpp
+index 61485bfe..6935499a 100644
+--- a/SurrealEngine/Render/RenderCanvas.cpp
++++ b/SurrealEngine/Render/RenderCanvas.cpp
+@@ -35,16 +35,17 @@ void RenderSubsystem::ResetCanvas()
+ 	int vertResolution = engine->LaunchInfo.ue1Version < 400 ? 768 : 960;
+ 	Canvas.uiscale = (float)std::max((engine->viewport->ViewportHeight() + vertResolution / 2) / vertResolution, 1);
+ #ifdef __ANDROID__
+-	// Phone screens are small and dense: aim for a ~540 pixel tall canvas (rounded to 0.5 steps)
+-	// unless SURREAL_UI_SCALE (set by the launcher) asks for a fixed factor.
++	// Phone screens are small and dense: aim for a ~540 pixel tall canvas unless SURREAL_UI_SCALE
++	// (set by the launcher) asks for a fixed factor. Whole factors only: fractional ones put
++	// font and UWindow texels between pixels, which looks blurry.
+ 	static const float androidUIScale = []() {
+ 		const char* value = std::getenv("SURREAL_UI_SCALE");
+-		return value ? (float)std::atof(value) : 0.0f;
++		return value ? std::round((float)std::atof(value)) : 0.0f;
+ 	}();
+ 	if (androidUIScale >= 1.0f)
+ 		Canvas.uiscale = androidUIScale;
+ 	else
+-		Canvas.uiscale = std::max(std::round(engine->viewport->ViewportHeight() / 540.0f * 2.0f) * 0.5f, 1.0f);
++		Canvas.uiscale = std::max(std::round(engine->viewport->ViewportHeight() / 540.0f), 1.0f);
+ #endif
+ 
+ 	SceneNode frame;
+diff --git a/SurrealEngine/RenderDevice/Vulkan/TextureUploader.cpp b/SurrealEngine/RenderDevice/Vulkan/TextureUploader.cpp
+index c925f9ad..e0799e22 100644
+--- a/SurrealEngine/RenderDevice/Vulkan/TextureUploader.cpp
++++ b/SurrealEngine/RenderDevice/Vulkan/TextureUploader.cpp
+@@ -471,3 +471,146 @@ void TextureUploader_2DBlock::UploadRect(void* d, UnrealMipmap* mip, int x, int
+ 		src += pitch;
+ 	}
+ }
++
++/////////////////////////////////////////////////////////////////////////////
++
++TextureUploader* TextureUploader::GetFallbackUploader(TextureFormat format)
++{
++	static TextureUploader_BCDecode bc1(TextureUploader_BCDecode::Mode::BC1);
++	static TextureUploader_BCDecode bc2(TextureUploader_BCDecode::Mode::BC2);
++	static TextureUploader_BCDecode bc3(TextureUploader_BCDecode::Mode::BC3);
++	static TextureUploader_RGB8Expand rgb8(false);
++	static TextureUploader_RGB8Expand rgb8s(true);
++	switch (format)
++	{
++	case TextureFormat::BC1:
++	case TextureFormat::BC1_PA: return &bc1;
++	case TextureFormat::BC2: return &bc2;
++	case TextureFormat::BC3: return &bc3;
++	case TextureFormat::RGB8: return &rgb8;
++	case TextureFormat::RGB8_S: return &rgb8s;
++	default: return nullptr;
++	}
++}
++
++static void DecodeBC1Colors(const uint8_t* block, uint8_t colors[4][4], bool allowTransparent)
++{
++	uint16_t c0 = block[0] | (block[1] << 8);
++	uint16_t c1 = block[2] | (block[3] << 8);
++	auto expand = [](uint16_t c, uint8_t* out) {
++		int r = (c >> 11) & 31, g = (c >> 5) & 63, b = c & 31;
++		out[0] = (uint8_t)((r << 3) | (r >> 2));
++		out[1] = (uint8_t)((g << 2) | (g >> 4));
++		out[2] = (uint8_t)((b << 3) | (b >> 2));
++		out[3] = 255;
++	};
++	expand(c0, colors[0]);
++	expand(c1, colors[1]);
++	if (c0 > c1 || !allowTransparent)
++	{
++		for (int i = 0; i < 3; i++)
++		{
++			colors[2][i] = (uint8_t)((2 * colors[0][i] + colors[1][i] + 1) / 3);
++			colors[3][i] = (uint8_t)((colors[0][i] + 2 * colors[1][i] + 1) / 3);
++		}
++		colors[2][3] = 255;
++		colors[3][3] = 255;
++	}
++	else
++	{
++		for (int i = 0; i < 3; i++)
++			colors[2][i] = (uint8_t)((colors[0][i] + colors[1][i]) / 2);
++		colors[2][3] = 255;
++		colors[3][0] = colors[3][1] = colors[3][2] = colors[3][3] = 0;
++	}
++}
++
++int TextureUploader_BCDecode::GetUploadSize(int x, int y, int w, int h)
++{
++	return w * h * 4;
++}
++
++void TextureUploader_BCDecode::UploadRect(void* d, UnrealMipmap* mip, int x, int y, int w, int h, TextureColor* palette, bool masked)
++{
++	const int bytesPerBlock = DecodeMode == Mode::BC1 ? 8 : 16;
++	const int blocksX = std::max((mip->Width + 3) / 4, 1);
++	const int blocksY = std::max((mip->Height + 3) / 4, 1);
++	const size_t dataSize = mip->Data.size();
++	uint8_t* dst = (uint8_t*)d;
++
++	for (int py = 0; py < h; py++)
++	{
++		int sy = y + py;
++		int by = sy / 4;
++		for (int px = 0; px < w; px++)
++		{
++			int sx = x + px;
++			int bx = sx / 4;
++			uint8_t* out = dst + (py * w + px) * 4;
++			size_t offset = ((size_t)by * blocksX + bx) * bytesPerBlock;
++			if (bx >= blocksX || by >= blocksY || offset + bytesPerBlock > dataSize)
++			{
++				out[0] = out[1] = out[2] = 0; out[3] = 255;
++				continue;
++			}
++			const uint8_t* block = mip->Data.data() + offset;
++			int texel = (sy & 3) * 4 + (sx & 3);
++
++			const uint8_t* colorBlock = DecodeMode == Mode::BC1 ? block : block + 8;
++			uint8_t colors[4][4];
++			DecodeBC1Colors(colorBlock, colors, DecodeMode == Mode::BC1);
++			uint32_t indices = colorBlock[4] | (colorBlock[5] << 8) | (colorBlock[6] << 16) | ((uint32_t)colorBlock[7] << 24);
++			int index = (indices >> (texel * 2)) & 3;
++			out[0] = colors[index][0];
++			out[1] = colors[index][1];
++			out[2] = colors[index][2];
++			out[3] = colors[index][3];
++
++			if (DecodeMode == Mode::BC2)
++			{
++				int a = (block[texel / 2] >> ((texel & 1) * 4)) & 15;
++				out[3] = (uint8_t)(a * 17);
++			}
++			else if (DecodeMode == Mode::BC3)
++			{
++				int a0 = block[0], a1 = block[1];
++				uint64_t bits = 0;
++				for (int i = 0; i < 6; i++)
++					bits |= ((uint64_t)block[2 + i]) << (8 * i);
++				int ai = (int)((bits >> (texel * 3)) & 7);
++				int alpha;
++				if (ai == 0) alpha = a0;
++				else if (ai == 1) alpha = a1;
++				else if (a0 > a1) alpha = ((8 - ai) * a0 + (ai - 1) * a1) / 7;
++				else if (ai == 6) alpha = 0;
++				else if (ai == 7) alpha = 255;
++				else alpha = ((6 - ai) * a0 + (ai - 1) * a1) / 5;
++				out[3] = (uint8_t)alpha;
++			}
++		}
++	}
++}
++
++int TextureUploader_RGB8Expand::GetUploadSize(int x, int y, int w, int h)
++{
++	return w * h * 4;
++}
++
++void TextureUploader_RGB8Expand::UploadRect(void* d, UnrealMipmap* mip, int x, int y, int w, int h, TextureColor* palette, bool masked)
++{
++	uint8_t* dst = (uint8_t*)d;
++	const uint8_t* src = mip->Data.data();
++	for (int py = 0; py < h; py++)
++	{
++		const uint8_t* line = src + ((size_t)(y + py) * mip->Width + x) * 3;
++		for (int px = 0; px < w; px++)
++		{
++			dst[0] = line[0];
++			dst[1] = line[1];
++			dst[2] = line[2];
++			dst[3] = 255;
++			dst += 4;
++			line += 3;
++		}
++	}
++}
+diff --git a/SurrealEngine/RenderDevice/Vulkan/TextureUploader.h b/SurrealEngine/RenderDevice/Vulkan/TextureUploader.h
+index 8705efbe..13c5fcc0 100644
+--- a/SurrealEngine/RenderDevice/Vulkan/TextureUploader.h
++++ b/SurrealEngine/RenderDevice/Vulkan/TextureUploader.h
+@@ -20,6 +20,10 @@ public:
+ 
+ 	static TextureUploader* GetUploader(TextureFormat format);
+ 
++	// Uploader that converts to RGBA8 on the CPU, for formats the GPU cannot sample
++	// (no BC/S3TC on most Android GPUs, no 24-bit RGB). Returns nullptr when there is none.
++	static TextureUploader* GetFallbackUploader(TextureFormat format);
++
+ private:
+ 	VkFormat Format;
+ };
+@@ -106,3 +110,27 @@ private:
+ 	int BlockY;
+ 	int BytesPerBlock;
+ };
++
++// Decodes BC1/BC2/BC3 (DXT1/3/5) blocks to RGBA8 on the CPU
++class TextureUploader_BCDecode : public TextureUploader
++{
++public:
++	enum class Mode { BC1, BC2, BC3 };
++	TextureUploader_BCDecode(Mode mode) : TextureUploader(VK_FORMAT_R8G8B8A8_UNORM), DecodeMode(mode) { }
++
++	int GetUploadSize(int x, int y, int w, int h) override;
++	void UploadRect(void* dst, UnrealMipmap* mip, int x, int y, int w, int h, TextureColor* palette, bool masked) override;
++
++private:
++	Mode DecodeMode;
++};
++
++// Expands 24-bit RGB to RGBA8
++class TextureUploader_RGB8Expand : public TextureUploader
++{
++public:
++	TextureUploader_RGB8Expand(bool snorm) : TextureUploader(snorm ? VK_FORMAT_R8G8B8A8_SNORM : VK_FORMAT_R8G8B8A8_UNORM) { }
++
++	int GetUploadSize(int x, int y, int w, int h) override;
++	void UploadRect(void* dst, UnrealMipmap* mip, int x, int y, int w, int h, TextureColor* palette, bool masked) override;
++};
+diff --git a/SurrealEngine/RenderDevice/Vulkan/UploadManager.cpp b/SurrealEngine/RenderDevice/Vulkan/UploadManager.cpp
+index 4d7dcaff..9c8305b9 100644
+--- a/SurrealEngine/RenderDevice/Vulkan/UploadManager.cpp
++++ b/SurrealEngine/RenderDevice/Vulkan/UploadManager.cpp
+@@ -3,10 +3,40 @@
+ #include "UploadManager.h"
+ #include "VulkanRenderDevice.h"
+ #include "CachedTexture.h"
++#include "Utils/Logger.h"
+ #include <surrealgpu/vulkanbuilders.h>
+ 
+ UploadManager::UploadManager(VulkanRenderDevice* renderer) : renderer(renderer)
+ {
++	// For testing the CPU decompression path on GPUs that do support BC formats
++	const char* force = getenv("SURREAL_FORCE_TEXTURE_DECOMPRESS");
++	ForceDecompress = force && force[0] == '1';
++}
++
++bool UploadManager::IsFormatSupported(VkFormat format) const
++{
++	auto it = FormatSupport.find((int)format);
++	if (it != FormatSupport.end())
++		return it->second;
++
++	VkFormatProperties props = {};
++	vkGetPhysicalDeviceFormatProperties(renderer->Device->PhysicalDevice.Device, format, &props);
++	const VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
++	bool supported = (props.optimalTilingFeatures & needed) == needed;
++	if (ForceDecompress && format >= VK_FORMAT_BC1_RGB_UNORM_BLOCK && format <= VK_FORMAT_BC7_SRGB_BLOCK)
++		supported = false;
++	FormatSupport[(int)format] = supported;
++	if (!supported)
++		LogMessage("Vulkan: texture format " + std::to_string((int)format) + " is not supported by the GPU, converting on the CPU when possible");
++	return supported;
++}
++
++TextureUploader* UploadManager::GetUploader(TextureFormat format) const
++{
++	TextureUploader* uploader = TextureUploader::GetUploader(format);
++	if (uploader && IsFormatSupported(uploader->GetVkFormat()))
++		return uploader;
++	return TextureUploader::GetFallbackUploader(format); // nullptr means it is drawn white
+ }
+ 
+ UploadManager::~UploadManager()
+@@ -20,7 +50,7 @@ void UploadManager::ClearCache()
+ 
+ bool UploadManager::SupportsTextureFormat(TextureFormat Format) const
+ {
+-	return TextureUploader::GetUploader(Format);
++	return GetUploader(Format);
+ }
+ 
+ void UploadManager::UploadTexture(CachedTexture* tex, const TextureInfo& Info, bool masked)
+@@ -29,7 +59,7 @@ void UploadManager::UploadTexture(CachedTexture* tex, const TextureInfo& Info, b
+ 	int height = Info.VSize;
+ 	int mipcount = Info.NumMips;
+ 
+-	TextureUploader* uploader = TextureUploader::GetUploader(Info.Format);
++	TextureUploader* uploader = GetUploader(Info.Format);
+ 
+ 	if ((uint32_t)Info.USize > renderer->Device.get()->PhysicalDevice.Properties.Properties.limits.maxImageDimension2D ||
+ 		(uint32_t)Info.VSize > renderer->Device.get()->PhysicalDevice.Properties.Properties.limits.maxImageDimension2D ||
+@@ -69,7 +99,7 @@ void UploadManager::UploadTexture(CachedTexture* tex, const TextureInfo& Info, b
+ 
+ void UploadManager::UploadTextureRect(CachedTexture* tex, const TextureInfo& Info, int x, int y, int w, int h)
+ {
+-	TextureUploader* uploader = TextureUploader::GetUploader(Info.Format);
++	TextureUploader* uploader = GetUploader(Info.Format);
+ 	if (!uploader || Info.NumMips < 1 || x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > Info.Mips[0].Width || y + h > Info.Mips[0].Height || Info.Mips[0].Data.empty())
+ 		return;
+ 
+diff --git a/SurrealEngine/RenderDevice/Vulkan/UploadManager.h b/SurrealEngine/RenderDevice/Vulkan/UploadManager.h
+index 24250e1d..2ffaf837 100644
+--- a/SurrealEngine/RenderDevice/Vulkan/UploadManager.h
++++ b/SurrealEngine/RenderDevice/Vulkan/UploadManager.h
+@@ -23,6 +23,10 @@ public:
+ 	void ClearCache();
+ 
+ private:
++	// The uploader for a format, or a CPU converter when the GPU can't sample the native format
++	TextureUploader* GetUploader(TextureFormat format) const;
++	bool IsFormatSupported(VkFormat format) const;
++
+ 	void UploadData(CachedTexture* tex, const TextureInfo& Info, bool masked, TextureUploader* uploader);
+ 	void UploadWhite(CachedTexture* tex);
+ 	void WaitIfUploadBufferIsFull(int bytes);
+@@ -32,4 +36,6 @@ private:
+ 
+ 	int UploadBufferPos = 0;
+ 	std::vector<CachedTexture*> PendingUploads;
++	mutable std::unordered_map<int, bool> FormatSupport;
++	bool ForceDecompress = false;
+ };
+-- 
+2.56.1.windows.2
+

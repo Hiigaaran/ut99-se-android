@@ -1,0 +1,194 @@
+From 6628b40585772c1713742b2e3d2dd3be5b782c4b Mon Sep 17 00:00:00 2001
+From: ut99se-dev <dev@local>
+Date: Sun, 20 Dec 2026 22:43:17 -0300
+Subject: [PATCH 02/13] SurrealGPU: accept Vulkan 1.2 core
+ descriptorIndexing/samplerMirrorClampToEdge without the extensions
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../include/surrealgpu/vulkaninstance.h       |  3 ++
+ SurrealGPU/src/vulkanbuilders.cpp             | 28 ++++++++++++++++
+ SurrealGPU/src/vulkandevice.cpp               | 10 ++++--
+ SurrealGPU/src/vulkaninstance.cpp             | 32 +++++++++++++++++--
+ 4 files changed, 68 insertions(+), 5 deletions(-)
+
+diff --git a/SurrealGPU/include/surrealgpu/vulkaninstance.h b/SurrealGPU/include/surrealgpu/vulkaninstance.h
+index e5387412..1f03a3cf 100644
+--- a/SurrealGPU/include/surrealgpu/vulkaninstance.h
++++ b/SurrealGPU/include/surrealgpu/vulkaninstance.h
+@@ -30,6 +30,8 @@ public:
+ 	VkPhysicalDeviceDescriptorIndexingFeatures DescriptorIndexing = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES_EXT };
+ 	VkPhysicalDeviceFaultFeaturesEXT Fault = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT };
+ 	VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT GraphicsPipelineLibrary = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT };
++	VkPhysicalDeviceVulkan12Features Vulkan12 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES };
++	bool UseVulkan12Features = false;
+ };
+ 
+ class VulkanDeviceProperties
+@@ -51,6 +53,7 @@ public:
+ 	std::vector<VkQueueFamilyProperties> QueueFamilies;
+ 	VulkanDeviceProperties Properties;
+ 	VulkanDeviceFeatures Features;
++	uint32_t ApiVersionHint = 0;
+ };
+ 
+ class VulkanInstance
+diff --git a/SurrealGPU/src/vulkanbuilders.cpp b/SurrealGPU/src/vulkanbuilders.cpp
+index b814b9b6..8ad3a5cc 100644
+--- a/SurrealGPU/src/vulkanbuilders.cpp
++++ b/SurrealGPU/src/vulkanbuilders.cpp
+@@ -1835,10 +1835,22 @@ std::vector<VulkanCompatibleDevice> VulkanDeviceBuilder::FindDevices(const std::
+ 	{
+ 		const auto& info = instance->PhysicalDevices[idx];
+ 
++		// Extensions promoted to core in Vulkan 1.2 count as present if the matching core feature is supported
++		std::set<std::string> coreProvidedExtensions;
++		if (info.Features.UseVulkan12Features)
++		{
++			if (info.Features.Vulkan12.descriptorIndexing)
++				coreProvidedExtensions.insert(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
++			if (info.Features.Vulkan12.samplerMirrorClampToEdge)
++				coreProvidedExtensions.insert(VK_KHR_SAMPLER_MIRROR_CLAMP_TO_EDGE_EXTENSION_NAME);
++		}
++
+ 		// Check if all required extensions are there
+ 		std::set<std::string> requiredExtensionSearch = requiredDeviceExtensions;
+ 		for (const auto& ext : info.Extensions)
+ 			requiredExtensionSearch.erase(ext.extensionName);
++		for (const auto& ext : coreProvidedExtensions)
++			requiredExtensionSearch.erase(ext);
+ 		if (!requiredExtensionSearch.empty())
+ 			continue;
+ 
+@@ -1862,6 +1874,10 @@ std::vector<VulkanCompatibleDevice> VulkanDeviceBuilder::FindDevices(const std::
+ 			}
+ 		}
+ 
++		// Do not enable extensions that are provided through core Vulkan 1.2 features instead
++		for (const auto& ext : coreProvidedExtensions)
++			dev.EnabledDeviceExtensions.erase(ext);
++
+ 		// Enable optional features we are interested in, if they are available on this device
+ 		auto& enabledFeatures = dev.EnabledFeatures;
+ 		auto& deviceFeatures = dev.Device->Features;
+@@ -1882,6 +1898,18 @@ std::vector<VulkanCompatibleDevice> VulkanDeviceBuilder::FindDevices(const std::
+ 		enabledFeatures.DescriptorIndexing.shaderSampledImageArrayNonUniformIndexing = deviceFeatures.DescriptorIndexing.shaderSampledImageArrayNonUniformIndexing;
+ 		enabledFeatures.Fault.deviceFault = deviceFeatures.Fault.deviceFault;
+ 		enabledFeatures.GraphicsPipelineLibrary.graphicsPipelineLibrary = deviceFeatures.GraphicsPipelineLibrary.graphicsPipelineLibrary;
++		if (deviceFeatures.UseVulkan12Features)
++		{
++			enabledFeatures.Vulkan12.bufferDeviceAddress = deviceFeatures.Vulkan12.bufferDeviceAddress;
++			enabledFeatures.Vulkan12.descriptorIndexing = deviceFeatures.Vulkan12.descriptorIndexing;
++			enabledFeatures.Vulkan12.runtimeDescriptorArray = deviceFeatures.Vulkan12.runtimeDescriptorArray;
++			enabledFeatures.Vulkan12.descriptorBindingPartiallyBound = deviceFeatures.Vulkan12.descriptorBindingPartiallyBound;
++			enabledFeatures.Vulkan12.descriptorBindingSampledImageUpdateAfterBind = deviceFeatures.Vulkan12.descriptorBindingSampledImageUpdateAfterBind;
++			enabledFeatures.Vulkan12.descriptorBindingVariableDescriptorCount = deviceFeatures.Vulkan12.descriptorBindingVariableDescriptorCount;
++			enabledFeatures.Vulkan12.shaderSampledImageArrayNonUniformIndexing = deviceFeatures.Vulkan12.shaderSampledImageArrayNonUniformIndexing;
++			enabledFeatures.Vulkan12.samplerMirrorClampToEdge = deviceFeatures.Vulkan12.samplerMirrorClampToEdge;
++			enabledFeatures.UseVulkan12Features = true;
++		}
+ 
+ 		// Figure out which queue can present
+ 		if (surface)
+diff --git a/SurrealGPU/src/vulkandevice.cpp b/SurrealGPU/src/vulkandevice.cpp
+index fae9c700..5de231d6 100644
+--- a/SurrealGPU/src/vulkandevice.cpp
++++ b/SurrealGPU/src/vulkandevice.cpp
+@@ -116,7 +116,13 @@ void VulkanDevice::CreateDevice()
+ 		deviceCreateInfo.pEnabledFeatures = &deviceFeatures2.features;
+ 	}
+ 
+-	if (SupportsExtension(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME))
++	if (EnabledFeatures.UseVulkan12Features)
++	{
++		// Replaces the BufferDeviceAddress and DescriptorIndexing structs (they may not be chained together)
++		*next = &EnabledFeatures.Vulkan12;
++		next = &EnabledFeatures.Vulkan12.pNext;
++	}
++	else if (SupportsExtension(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME))
+ 	{
+ 		*next = &EnabledFeatures.BufferDeviceAddress;
+ 		next = &EnabledFeatures.BufferDeviceAddress.pNext;
+@@ -131,7 +137,7 @@ void VulkanDevice::CreateDevice()
+ 		*next = &EnabledFeatures.RayQuery;
+ 		next = &EnabledFeatures.RayQuery.pNext;
+ 	}
+-	if (SupportsExtension(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME))
++	if (!EnabledFeatures.UseVulkan12Features && SupportsExtension(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME))
+ 	{
+ 		*next = &EnabledFeatures.DescriptorIndexing;
+ 		next = &EnabledFeatures.DescriptorIndexing.pNext;
+diff --git a/SurrealGPU/src/vulkaninstance.cpp b/SurrealGPU/src/vulkaninstance.cpp
+index 7334e172..da8c6593 100644
+--- a/SurrealGPU/src/vulkaninstance.cpp
++++ b/SurrealGPU/src/vulkaninstance.cpp
+@@ -251,6 +251,14 @@ std::vector<VulkanPhysicalDevice> VulkanInstance::GetPhysicalDevices(VkInstance
+ 
+ 		vkGetPhysicalDeviceMemoryProperties(dev.Device, &dev.Properties.Memory);
+ 
++		VkPhysicalDeviceProperties basicProperties = {};
++		vkGetPhysicalDeviceProperties(dev.Device, &basicProperties);
++		dev.ApiVersionHint = basicProperties.apiVersion;
++
++		// Vulkan 1.2 promoted descriptor indexing, buffer device address and sampler mirror clamp to edge to core.
++		// Some drivers (e.g. Android emulators) expose them only as core features, without the extensions.
++		const bool deviceIsVulkan12 = apiVersion >= VK_API_VERSION_1_2 && dev.ApiVersionHint >= VK_API_VERSION_1_2;
++
+ 		if (apiVersion != VK_API_VERSION_1_0)
+ 		{
+ 			VkPhysicalDeviceProperties2 deviceProperties2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 };
+@@ -261,7 +269,7 @@ std::vector<VulkanPhysicalDevice> VulkanInstance::GetPhysicalDevices(VkInstance
+ 				*next = &dev.Properties.AccelerationStructure;
+ 				next = &dev.Properties.AccelerationStructure.pNext;
+ 			}
+-			if (checkForExtension(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME))
++			if (checkForExtension(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME) || deviceIsVulkan12)
+ 			{
+ 				*next = &dev.Properties.DescriptorIndexing;
+ 				next = &dev.Properties.DescriptorIndexing.pNext;
+@@ -287,7 +295,14 @@ std::vector<VulkanPhysicalDevice> VulkanInstance::GetPhysicalDevices(VkInstance
+ 			VkPhysicalDeviceFeatures2 deviceFeatures2 = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 };
+ 
+ 			next = const_cast<void**>(&deviceFeatures2.pNext);
+-			if (checkForExtension(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME))
++			dev.Features.UseVulkan12Features = deviceIsVulkan12;
++			if (deviceIsVulkan12)
++			{
++				// Must not be chained together with the BufferDeviceAddress or DescriptorIndexing structs
++				*next = &dev.Features.Vulkan12;
++				next = &dev.Features.Vulkan12.pNext;
++			}
++			else if (checkForExtension(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME))
+ 			{
+ 				*next = &dev.Features.BufferDeviceAddress;
+ 				next = &dev.Features.BufferDeviceAddress.pNext;
+@@ -302,7 +317,7 @@ std::vector<VulkanPhysicalDevice> VulkanInstance::GetPhysicalDevices(VkInstance
+ 				*next = &dev.Features.RayQuery;
+ 				next = &dev.Features.RayQuery.pNext;
+ 			}
+-			if (checkForExtension(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME))
++			if (!deviceIsVulkan12 && checkForExtension(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME))
+ 			{
+ 				*next = &dev.Features.DescriptorIndexing;
+ 				next = &dev.Features.DescriptorIndexing.pNext;
+@@ -326,6 +341,17 @@ std::vector<VulkanPhysicalDevice> VulkanInstance::GetPhysicalDevices(VkInstance
+ 			dev.Features.DescriptorIndexing.pNext = nullptr;
+ 			dev.Features.Fault.pNext = nullptr;
+ 			dev.Features.GraphicsPipelineLibrary.pNext = nullptr;
++			dev.Features.Vulkan12.pNext = nullptr;
++
++			if (deviceIsVulkan12)
++			{
++				dev.Features.BufferDeviceAddress.bufferDeviceAddress = dev.Features.Vulkan12.bufferDeviceAddress;
++				dev.Features.DescriptorIndexing.shaderSampledImageArrayNonUniformIndexing = dev.Features.Vulkan12.shaderSampledImageArrayNonUniformIndexing;
++				dev.Features.DescriptorIndexing.descriptorBindingSampledImageUpdateAfterBind = dev.Features.Vulkan12.descriptorBindingSampledImageUpdateAfterBind;
++				dev.Features.DescriptorIndexing.descriptorBindingPartiallyBound = dev.Features.Vulkan12.descriptorBindingPartiallyBound;
++				dev.Features.DescriptorIndexing.descriptorBindingVariableDescriptorCount = dev.Features.Vulkan12.descriptorBindingVariableDescriptorCount;
++				dev.Features.DescriptorIndexing.runtimeDescriptorArray = dev.Features.Vulkan12.runtimeDescriptorArray;
++			}
+ 		}
+ 		else
+ 		{
+-- 
+2.56.1.windows.2
+

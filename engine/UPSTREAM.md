@@ -1,0 +1,38 @@
+# Upstream: SurrealEngine
+
+This folder is a **modified copy** of [SurrealEngine](https://github.com/dpjudas/SurrealEngine)
+by Magnus Norddahl, Lupert Everett and contributors. Its license is in [LICENSE.md](LICENSE.md).
+As that license asks, the changed source is marked as altered here: it is not the original
+SurrealEngine.
+
+- Upstream repository: https://github.com/dpjudas/SurrealEngine
+- Base commit: [`cbf151f720dd50a63fd7bb02ff6c2eb3af569802`](https://github.com/dpjudas/SurrealEngine/commit/cbf151f720dd50a63fd7bb02ff6c2eb3af569802)
+  ("Add the 227 exclusive UDynamicCorona class", 18 Dec 2026)
+
+## Changes for Android
+
+The changes were made with the help of an AI coding assistant. Upstream's
+[No AI Code Rule](NO-AI%20Code%20Rule.md) asks that such changes are kept in a fork and not
+sent as pull requests. They live in this repository only and are **not** offered upstream.
+
+The same changes are in [`../patches/engine`](../patches/engine) as `git format-patch` files.
+They apply on top of the base commit with `git am`.
+
+| Patch | Change |
+|---|---|
+| 0001 | Android port: SDL3 widgets backend, OpenAL-soft, libmain entry, skip desktop launcher |
+| 0002 | SurrealGPU: accept Vulkan 1.2 core descriptorIndexing/samplerMirrorClampToEdge without the extensions |
+| 0003 | Android: only show the on-screen keyboard while the console is typing |
+| 0004 | SurrealGPU: use identity preTransform so the compositor handles display rotation |
+| 0005 | SDL3 backend: gamepad support (open pads, sticks, triggers, in-game button map) |
+| 0006 | Android: JNI query for the cursor lock state (touch overlay game/menu mode) |
+| 0007 | Android: JNI entry points for the touch overlay to inject look, mouse buttons and wheel |
+| 0008 | Android: always use the absolute (windows) mouse in UWindow menus |
+| 0009 | SDL3 backend: dispatch touch-synthesized mouse buttons one frame after the motion |
+| 0010 | Android: UI scale and on-screen keyboard for UWindow |
+| 0011 | Android: chat/console text fixes |
+| 0012 | Android: survive pause/resume by recreating the Vulkan surface |
+| 0013 | Android: CPU texture decode fallback (BC1/2/3, RGB8) and whole UI scale factors |
+
+Most changes are under `#ifdef __ANDROID__` or in Android-only files, so desktop builds behave
+as upstream.

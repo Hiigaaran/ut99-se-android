@@ -1,0 +1,32 @@
+From 087607de98c5e1cff85450b40dd354a66428f4e9 Mon Sep 17 00:00:00 2001
+From: ut99se-dev <dev@local>
+Date: Sun, 20 Dec 2026 23:02:37 -0300
+Subject: [PATCH 04/13] SurrealGPU: use identity preTransform so the compositor
+ handles display rotation
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ SurrealGPU/src/vulkanswapchain.cpp | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/SurrealGPU/src/vulkanswapchain.cpp b/SurrealGPU/src/vulkanswapchain.cpp
+index 16fb12c1..6a4583bd 100644
+--- a/SurrealGPU/src/vulkanswapchain.cpp
++++ b/SurrealGPU/src/vulkanswapchain.cpp
+@@ -166,7 +166,12 @@ bool VulkanSwapChain::CreateSwapchain(int width, int height, int imageCount, boo
+ 		swapChainCreateInfo.pQueueFamilyIndices = nullptr;
+ 	}
+ 
+-	swapChainCreateInfo.preTransform = caps.Capabilites.currentTransform;
++	// Let the compositor rotate the image when the display is rotated (e.g. Android landscape on
++	// a portrait panel): we render in window orientation and do not pre-rotate ourselves.
++	if (caps.Capabilites.supportedTransforms & VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR)
++		swapChainCreateInfo.preTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
++	else
++		swapChainCreateInfo.preTransform = caps.Capabilites.currentTransform;
+ 	swapChainCreateInfo.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR; // If alpha channel is passed on to the DWM or not
+ 	swapChainCreateInfo.presentMode = presentMode;
+ 	swapChainCreateInfo.clipped = VK_TRUE; // Applications SHOULD set this value to VK_TRUE if they do not expect to read back the content of presentable images before presenting them or after reacquiring them, and if their fragment shaders do not have any side effects that require them to run for all pixels in the presentable image
+-- 
+2.56.1.windows.2
+

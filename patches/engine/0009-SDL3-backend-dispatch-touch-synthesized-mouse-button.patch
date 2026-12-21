@@ -1,0 +1,62 @@
+From 7a0c13db73b74893844b9b2e452133b24be577d7 Mon Sep 17 00:00:00 2001
+From: ut99se-dev <dev@local>
+Date: Sun, 20 Dec 2026 23:08:04 -0300
+Subject: [PATCH 09/13] SDL3 backend: dispatch touch-synthesized mouse buttons
+ one frame after the motion
+
+UWindow reads the cursor position while rendering, so taps clicked at the previous
+cursor position.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../src/window/sdl3/sdl3_display_window.cpp   | 22 +++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp b/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp
+index d3dd76b8..83957240 100644
+--- a/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp
++++ b/SurrealWidgets/src/window/sdl3/sdl3_display_window.cpp
+@@ -8,6 +8,7 @@
+ 
+ #include "surrealwidgets/core/image.h"
+ #include <algorithm>
++#include <vector>
+ 
+ #ifdef __ANDROID__
+ #include <atomic>
+@@ -476,11 +477,32 @@ void SDL3DisplayWindow::SetClipboardText(const std::string& text)
+ 	SDL_SetClipboardText(text.c_str());
+ }
+ 
++// Mouse buttons synthesized from touch arrive together with the motion to the touch point.
++// UWindow only picks up the new cursor position when it renders, so a tap would click at the
++// previous position. Such buttons (and touch motion queued behind them) are dispatched on the
++// next ProcessEvents call, i.e. one frame later.
++static std::vector<SDL_Event> DeferredTouchMouseEvents;
++
+ void SDL3DisplayWindow::ProcessEvents()
+ {
++	if (!DeferredTouchMouseEvents.empty())
++	{
++		std::vector<SDL_Event> deferred;
++		deferred.swap(DeferredTouchMouseEvents);
++		for (const SDL_Event& e : deferred)
++			DispatchEvent(e);
++	}
++
+ 	SDL_Event event;
+ 	while (SDL_PollEvent(&event))
+ 	{
++		bool touchButton = (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN || event.type == SDL_EVENT_MOUSE_BUTTON_UP) && event.button.which == SDL_TOUCH_MOUSEID;
++		bool touchMotionAfterDeferred = event.type == SDL_EVENT_MOUSE_MOTION && event.motion.which == SDL_TOUCH_MOUSEID && !DeferredTouchMouseEvents.empty();
++		if (touchButton || touchMotionAfterDeferred)
++		{
++			DeferredTouchMouseEvents.push_back(event);
++			continue;
++		}
+ 		DispatchEvent(event);
+ 	}
+ 	UpdateGamepadLook();
+-- 
+2.56.1.windows.2
+

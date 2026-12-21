@@ -1,0 +1,128 @@
+From 1081227eab9dcd304583f09eb4b71431a0fb1070 Mon Sep 17 00:00:00 2001
+From: ut99se-dev <dev@local>
+Date: Sun, 20 Dec 2026 23:54:39 -0300
+Subject: [PATCH 12/13] Android: survive pause/resume by recreating the Vulkan
+ surface
+
+Going to the background destroys the native window; on resume SDL gets a
+new one, so the old VkSurfaceKHR is lost and vkAcquireNextImageKHR
+failed with VK_ERROR_SURFACE_LOST_KHR ("Failed to acquire next image!").
+
+- AcquireImage treats VK_ERROR_SURFACE_LOST_KHR like OUT_OF_DATE.
+- VulkanSwapChain::ReplaceSurface destroys the swapchain and switches to
+  a new surface.
+- On Android a lost swapchain gets a fresh surface from the window
+  before it is recreated; if there is no window yet, the frame is
+  skipped and it is tried again next frame.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../Vulkan/CommandBufferManager.cpp           | 21 +++++++++++++++++++
+ .../include/surrealgpu/vulkanswapchain.h      |  6 ++++++
+ SurrealGPU/src/vulkanswapchain.cpp            | 14 ++++++++++++-
+ 3 files changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/SurrealEngine/RenderDevice/Vulkan/CommandBufferManager.cpp b/SurrealEngine/RenderDevice/Vulkan/CommandBufferManager.cpp
+index 118f3de3..910fca07 100644
+--- a/SurrealEngine/RenderDevice/Vulkan/CommandBufferManager.cpp
++++ b/SurrealEngine/RenderDevice/Vulkan/CommandBufferManager.cpp
+@@ -3,6 +3,8 @@
+ #include "CommandBufferManager.h"
+ #include "VulkanRenderDevice.h"
+ #include <surrealgpu/vulkanswapchain.h>
++#include <surrealgpu/vulkansurface.h>
++#include <surrealwidgets/core/widget.h>
+ 
+ CommandBufferManager::CommandBufferManager(VulkanRenderDevice* renderer) : renderer(renderer)
+ {
+@@ -66,6 +68,25 @@ void CommandBufferManager::SubmitCommands(bool present, int presentWidth, int pr
+ 			UsingVsync = renderer->UseVSync;
+ 			UsingHdr = renderer->Hdr;
+ 			renderer->Framebuffers->DestroySwapChainFramebuffers();
++#ifdef __ANDROID__
++			// After the app was in the background Android hands SDL a new native window, so the old
++			// VkSurfaceKHR is dead (VK_ERROR_SURFACE_LOST_KHR). Make a new surface for any lost swapchain.
++			if (SwapChain->Lost() && SwapChain->HasBeenCreated())
++			{
++				vkDeviceWaitIdle(renderer->Device->device);
++				SwapChain->ReplaceSurface(nullptr); // destroy the swapchain, then the old surface
++				try
++				{
++					VkSurfaceKHR handle = renderer->Viewport->CreateVulkanSurface(renderer->Device->Instance->Instance);
++					SwapChain->ReplaceSurface(std::make_shared<VulkanSurface>(renderer->Device->Instance, handle));
++				}
++				catch (const std::exception&)
++				{
++					// No native window right now (still in the background): try again next frame
++				}
++			}
++			if (renderer->Device->Surface)
++#endif
+ 			SwapChain->Create(presentWidth, presentHeight, renderer->UseVSync ? 2 : 3, renderer->UseVSync, renderer->Hdr);
+ 			renderer->Framebuffers->CreateSwapChainFramebuffers();
+ 
+diff --git a/SurrealGPU/include/surrealgpu/vulkanswapchain.h b/SurrealGPU/include/surrealgpu/vulkanswapchain.h
+index 1eb3e9c6..3df17572 100644
+--- a/SurrealGPU/include/surrealgpu/vulkanswapchain.h
++++ b/SurrealGPU/include/surrealgpu/vulkanswapchain.h
+@@ -28,6 +28,11 @@ public:
+ 	void Create(int width, int height, int imageCount, bool vsync, bool hdr);
+ 	bool Lost() const { return lost; }
+ 
++	// Destroys the swapchain and switches to a new surface. Needed on Android, where the native
++	// window (and the VkSurfaceKHR made from it) is replaced when the app comes back from the background.
++	void ReplaceSurface(std::shared_ptr<VulkanSurface> surface);
++	bool HasBeenCreated() const { return created; }
++
+ 	int Width() const { return actualExtent.width; }
+ 	int Height() const { return actualExtent.height; }
+ 	VkSurfaceFormatKHR Format() const { return format; }
+@@ -48,6 +53,7 @@ private:
+ 
+ 	VulkanDevice* device = nullptr;
+ 	bool lost = true;
++	bool created = false;
+ 
+ 	VkExtent2D actualExtent = {};
+ 	VkSwapchainKHR swapchain = VK_NULL_HANDLE;
+diff --git a/SurrealGPU/src/vulkanswapchain.cpp b/SurrealGPU/src/vulkanswapchain.cpp
+index 6a4583bd..e6e47cbe 100644
+--- a/SurrealGPU/src/vulkanswapchain.cpp
++++ b/SurrealGPU/src/vulkanswapchain.cpp
+@@ -26,12 +26,24 @@ VulkanSwapChain::~VulkanSwapChain()
+ 		vkDestroySwapchainKHR(device->device, swapchain, nullptr);
+ }
+ 
++void VulkanSwapChain::ReplaceSurface(std::shared_ptr<VulkanSurface> surface)
++{
++	views.clear();
++	images.clear();
++	if (swapchain)
++		vkDestroySwapchainKHR(device->device, swapchain, nullptr);
++	swapchain = VK_NULL_HANDLE;
++	device->Surface = std::move(surface);
++	lost = true;
++}
++
+ void VulkanSwapChain::Create(int width, int height, int imageCount, bool vsync, bool hdr)
+ {
+ 	views.clear();
+ 	images.clear();
+ 
+ 	CreateSwapchain(width, height, imageCount, vsync, hdr);
++	created = true;
+ 
+ 	if (swapchain)
+ 	{
+@@ -203,7 +215,7 @@ int VulkanSwapChain::AcquireImage(VulkanSemaphore* semaphore, VulkanFence* fence
+ 	{
+ 		return imageIndex;
+ 	}
+-	else if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT)
++	else if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_ERROR_SURFACE_LOST_KHR || result == VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT)
+ 	{
+ 		lost = true;
+ 		return -1;
+-- 
+2.56.1.windows.2
+
