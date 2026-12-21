@@ -60,14 +60,19 @@ Unreal Gold.
 
 ## Errores conocidos y pendientes
 
-- **Caras completamente negras.** En DM-Deck16][ (y también en Unreal Gold) algunas caras de vigas,
-  cajas y pasillos se ven negras. No es un problema de texturas ni de formatos: son superficies cuyo
-  lightmap queda en cero con el cálculo de luz de SurrealEngine. Falta compararlo contra el render
-  original de UT para saber si UE1 les da algo de luz ambiente.
 - **Memoria en UT tras estabilizar.** Después de ~8 minutos queda un crecimiento residual de
   ~0.6 MB/min (cachés de mallas y sonidos que se llenan la primera vez que aparece cada modelo).
 - **BC6H/BC7.** Estas texturas (usadas por algunos packs de alta resolución) no tienen conversión en
   la CPU: se ven blancas en GPUs sin soporte BC.
+
+### Zonas negras en DM-Deck16][
+
+Algunas caras de DM-Deck16][ (y de Unreal Gold) se ven completamente negras. Lo comparé con el UT 436
+original (render por software) desde el mismo punto del mapa: **el original también las dibuja negras**.
+Son superficies a las que no llega ninguna luz del mapa y cuya zona no tiene luz ambiente, así que no es
+un error del port.
+
+![UT original arriba, UT99 SE Android abajo, mismo punto de DM-Deck16][](docs/images/deck16-original-vs-android.jpg)
 
 ### Memoria: antes y después (DM-Deck16][, 8 bots, emulador)
 
