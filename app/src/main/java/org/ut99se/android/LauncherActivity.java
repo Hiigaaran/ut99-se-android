@@ -245,8 +245,65 @@ public class LauncherActivity extends Activity {
                     settings.setPlayerName(player);
                     launch(game, player.isEmpty() ? server : server + "?Name=" + player);
                 })
+                .setNeutralButton("Buscar en LAN", (d, which) -> {
+                    settings.setPlayerName(cleanPlayerName(name.getText().toString()));
+                    browseLan(game);
+                })
                 .setNegativeButton("Cancelar", null)
                 .show();
+    }
+
+    /** Looks for servers on the local network and joins the one the player picks. */
+    private void browseLan(GameInstall game) {
+        AlertDialog searching = new AlertDialog.Builder(this)
+                .setTitle("Red local")
+                .setMessage("Buscando servidores de UT…")
+                .setCancelable(false)
+                .show();
+        worker.execute(() -> {
+            List<LanBrowser.Server> servers;
+            String error = null;
+            try {
+                servers = LanBrowser.scan(1500);
+            } catch (IOException e) {
+                servers = java.util.Collections.emptyList();
+                error = e.getMessage();
+            }
+            final List<LanBrowser.Server> result = servers;
+            final String failure = error;
+            main.post(() -> {
+                searching.dismiss();
+                if (result.isEmpty()) {
+                    showMessage("Red local", failure != null
+                            ? "No se pudo buscar: " + failure
+                            : "No se encontró ningún servidor. El teléfono tiene que estar en la misma red Wi-Fi que el servidor.");
+                    return;
+                }
+                String[] items = new String[result.size()];
+                for (int i = 0; i < items.length; i++) {
+                    LanBrowser.Server server = result.get(i);
+                    StringBuilder line = new StringBuilder();
+                    line.append(server.name.isEmpty() ? server.address() : server.name);
+                    line.append("\n").append(server.map);
+                    if (!server.gameType.isEmpty()) line.append(" · ").append(server.gameType);
+                    line.append(" · ").append(server.players).append("/").append(server.maxPlayers);
+                    if (server.pingMs != Long.MAX_VALUE) line.append(" · ").append(server.pingMs).append(" ms");
+                    if (!server.version.isEmpty()) line.append(" · v").append(server.version);
+                    line.append("\n").append(server.address());
+                    items[i] = line.toString();
+                }
+                new AlertDialog.Builder(this)
+                        .setTitle("Servidores en la red local")
+                        .setItems(items, (d, which) -> {
+                            LanBrowser.Server server = result.get(which);
+                            settings.setServer(server.address());
+                            String player = settings.playerName();
+                            launch(game, player.isEmpty() ? server.address() : server.address() + "?Name=" + player);
+                        })
+                        .setNegativeButton("Cancelar", null)
+                        .show();
+            });
+        });
     }
 
     /** Names travel in the login URL: no spaces or URL separators, at most 20 characters like UT. */

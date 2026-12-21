@@ -354,12 +354,11 @@ void Engine::Run()
 		// ClientTravel), a server address joins that server, anything else leaves the game.
 		if (!ClientTravelInfo.URL.Map.empty() && (IsServerAddress(ClientTravelInfo.URL.Map) || (NetClientMode && ClientTravelInfo.TravelType == ETravelType::TRAVEL_Relative)))
 		{
-			UnrealURL url = netJoinURL;
-			if (IsServerAddress(ClientTravelInfo.URL.Map))
-				url = ClientTravelInfo.URL;
+			bool serverTravel = !IsServerAddress(ClientTravelInfo.URL.Map);
+			UnrealURL url = serverTravel ? netJoinURL : ClientTravelInfo.URL;
 			ClientTravelInfo.URL.Clear();
 			LogMessage("Net: travel to " + url.Map);
-			JoinServer(url);
+			JoinServer(url, serverTravel);
 		}
 		else if (!netDropped.empty())
 		{
@@ -1168,10 +1167,23 @@ void Engine::ShowProgressMessage(const std::string& title, const std::string& te
 
 // Joins the server url.Map names and loads its map. If that fails, loads the default map and
 // shows why.
-void Engine::JoinServer(UnrealURL url)
+void Engine::JoinServer(UnrealURL url, bool serverTravel)
 {
 	LeaveNetGame();
 	bool joined = ConnectToServer(url);
+	// After a map change the server is still loading the next map for a few seconds, and an
+	// answer from the old level can make the login fail (469 says FAILURE CHALLENGE): try again.
+	for (int attempt = 1; !joined && serverTravel && attempt <= 5; attempt++)
+	{
+		LogMessage("Net: the server is changing maps, trying again");
+		auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+		while (std::chrono::steady_clock::now() < until)
+		{
+			ShowNetScreen({ "The server is changing maps", "Connecting to " + url.Map });
+			std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		}
+		joined = ConnectToServer(url);
+	}
 	if (!joined)
 		url = GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap"));
 	NetClientMode = joined;

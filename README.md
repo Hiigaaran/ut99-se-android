@@ -8,9 +8,10 @@ motor Unreal Engine 1, con render por Vulkan.
 El APK **no incluye datos del juego**: cada persona importa los archivos de su propia copia de UT99 o
 Unreal Gold.
 
-> Estado: **pre-alpha (0.3.x)**. Funciona y se puede jugar contra bots. El multijugador está en
-> desarrollo: ya se puede entrar a servidores de UT 436 y 469 con el botón **Conectar** (ver
-> [docs/multiplayer.md](docs/multiplayer.md)). Hay errores conocidos (ver abajo). Probado en el emulador de Android Studio con un perfil parecido a un
+> Estado: **pre-alpha (0.4.x)**. Funciona y se puede jugar contra bots. El multijugador está en
+> desarrollo: ya se puede entrar a servidores de UT 436 y 469 con el botón **Conectar**, por
+> dirección o buscando en la red local. Se bajan los paquetes que falten (también `.uz`) y se
+> sigue jugando cuando el servidor cambia de mapa (ver [docs/multiplayer.md](docs/multiplayer.md)). Hay errores conocidos (ver abajo). Probado en el emulador de Android Studio con un perfil parecido a un
 > Samsung Galaxy S26 (2340×1080, Android 16, x86_64). Aún no se ha probado en un teléfono físico.
 
 ## Capturas
@@ -28,8 +29,13 @@ Unreal Gold.
 | ![DM-Deck16][ con 8 bots](docs/images/ut-deck16.jpg) | ![Practice Session recuerda la última partida](docs/images/ut-practice-saved.jpg) |
 | DM-Deck16][: botmatch de 12 minutos sin crecer la memoria | Practice Session recuerda el tipo de juego y el mapa |
 
-## Qué funciona (v0.3.2)
+## Qué funciona (v0.4.0)
 
+- **Multijugador (en desarrollo).** Servidores de UT 436 y 469 (451 sin probar):
+  - botón **Conectar** con dirección y nombre, o **Buscar en LAN** para elegir un servidor de la red local;
+  - los paquetes que falten se bajan del servidor, por su redirect HTTP (también `.uz`) o por la
+    conexión, con una pantalla de avance, y quedan en `Cache/`;
+  - cuando el servidor cambia de mapa, el juego se reconecta y carga el siguiente.
 - **Juegos.** Unreal Tournament (paquetes v432 o superior, probado con 436) y Unreal Gold (225–227).
   Se pueden instalar los dos a la vez.
 - **Importar datos.** Desde una carpeta o un ZIP con el selector de archivos de Android. También se
@@ -131,11 +137,11 @@ submódulos que descargar.
 Para publicar una versión, sube un tag con la versión del `app/build.gradle`:
 
 ```sh
-git tag v0.3.2
-git push origin v0.3.2
+git tag v0.4.0
+git push origin v0.4.0
 ```
 
-El workflow crea el release y adjunta `ut99se-0.3.2.apk`.
+El workflow crea el release y adjunta `ut99se-0.4.0.apk`.
 
 > El APK se firma con `keystore/ut99se-debug.keystore`. Esa llave es pública y sirve **solo para
 > builds de desarrollo**: permite instalar una versión encima de otra, pero cualquiera puede firmar con

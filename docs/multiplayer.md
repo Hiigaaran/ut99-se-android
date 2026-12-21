@@ -111,11 +111,20 @@ dedujo como caja negra, a partir de 18 pares. Los pares salieron de dos fuentes:
   (1, 2, 4, 8, ..., 2^24) y anota lo que contesta.
 
 ```
-RESPONSE = int32( rotl32(C, 16) XOR (C * 0xED mod 2^32) XOR 0x93FE92CE )
+RESPONSE = int32( (C << 16) XOR (C >> 16) XOR (C * 0xED mod 2^32) XOR 0x93FE92CE )
 ```
 
-Esta fórmula coincide con los 18 pares, incluidos los de las sesiones reales.
-`NetClientConnection::ChallengeResponse` la implementa.
+`C` es un entero de 32 bits con signo y `>>` extiende el signo. Con un `C` positivo, los dos
+primeros términos equivalen a rotar `C` 16 bits. Esta fórmula coincide con los 18 pares, incluidos
+los de las sesiones reales. `NetClientConnection::ChallengeResponse` la implementa.
+
+Los servidores 436 mandan desafíos positivos. Los 469 los mandan en todo el rango de 32 bits,
+también negativos. Con la primera versión de la fórmula (una rotación sin signo) fallaba más o
+menos una de cada tres conexiones a un servidor 469. El cliente original contestó a cuatro
+desafíos negativos elegidos (-1, -65536, -2^31 y -1007864651): la mitad alta sale invertida
+respecto de la rotación. Eso corresponde al desplazamiento con signo y XOR de arriba. Con esta
+fórmula, 16 conexiones seguidas a un servidor 469e entraron todas, ocho de ellas con desafío
+negativo.
 
 Después del `LOGIN` el servidor también manda `DLMGR CLASS=Engine.ChannelDownload PARAMS=Enabled
 COMPRESSION=0`, que indica cómo se hacen las descargas.
@@ -247,8 +256,15 @@ cambiando una propiedad cada 1,5 s y mirando qué índice llegaba:
 
 ## Viaje entre mapas y descargas
 
-- El cambio de mapa del servidor llega como mensaje de control. El cliente descarga el mapa, vuelve
-  a `WELCOME` y carga el siguiente.
+- Cambio de mapa (observado con el cliente y el servidor 436): al terminar la partida, el
+  `GameInfo.ProcessServerTravel` del servidor llama a `ClientTravel` en cada jugador con el mapa
+  siguiente (por ejemplo `DM-Codex.unr`) y `TRAVEL_Relative`. Después el servidor carga ese mapa, lo
+  que tarda unos segundos. El cliente original cierra la conexión y se vuelve a conectar al mismo
+  servidor: `HELLO`, `CHALLENGE`, `LOGIN` y un `WELCOME` nuevo con el mapa siguiente.
+- Nuestro cliente hace lo mismo (`Engine::JoinServer`). Si la conexión falla mientras el servidor
+  todavía carga el mapa, lo intenta de nuevo cada 2 s, hasta cinco veces. Un `ClientTravel` a otra
+  dirección se conecta a ese servidor. Uno a un mapa local, o la vuelta al menú, cierra la conexión
+  y sale de la partida en red.
 - Los paquetes que faltan se piden por un canal de archivo o por el redirect HTTP del servidor
   (ver "Descarga de paquetes"). Solo se aceptan los que el servidor marca como descargables y se
   guardan en la `CachePath` del juego (`Cache/` por defecto).
@@ -280,12 +296,50 @@ cambiando una propiedad cada 1,5 s y mirando qué índice llegaba:
   - bunches fiables con los bytes del archivo tal cual, desde el principio;
   - el último bunch trae `bClose`.
 - Redirect HTTP: el cliente hace `GET <PARAMS><FNAME>` (HTTP/1.0, `User-Agent: Unreal`,
-  `Connection: close`). Con `COMPRESSION=1` el archivo es el `.uz`, que todavía no se usa: en ese
-  caso se pasa al canal.
+  `Connection: close`). Con `COMPRESSION=1` (`UseCompression=True` en el servidor) pide
+  `<PARAMS><FNAME>.uz` y lo descomprime. Si el HTTP falla, se pasa al canal.
+- Mientras se conecta y descarga, el motor dibuja una pantalla negra con el servidor, el archivo y
+  lo recibido (porcentaje cuando se sabe el tamaño).
 - El cliente original guarda la descarga como `Cache/<GUID>.uxx` y agrega `<GUID>=<FNAME>` a
   `Cache/cache.ini`. Nosotros hacemos lo mismo.
 - El GUID de un paquete está en la cabecera desde la versión 68 (offset 36). En versiones
   anteriores, como `Detail.utx` (61), es la última entrada de la tabla de herencia.
+
+### Formato `.uz`
+
+Se dedujo como caja negra, comprimiendo archivos con `ucc compress` de 436 y de 469 y comparando
+entrada y salida. Los dos generan los mismos bytes. El archivo es:
+
+1. `int32` 1234 (firma) y el nombre del archivo como cadena de Unreal (índice compacto con el largo,
+   contando el 0 final, y los caracteres).
+2. Lo demás es una cadena de cuatro etapas. Para descomprimir se deshacen en este orden:
+   - **Huffman**: `int32` con la cantidad de bytes de salida y el árbol en preorden (bit 1 = nodo
+     interno, seguido de sus hijos 0 y 1; bit 0 = hoja, seguida del byte en 8 bits). Después vienen
+     los códigos. Los bits se leen desde el menos significativo de cada byte.
+   - **Move-to-front**: lista inicial 0..255.
+   - **Burrows-Wheeler** por bloques de hasta 256 KB. Cada bloque es `int32` largo `n`, `int32`
+     (sin uso al descomprimir), `int32` posición del fin y `n + 1` bytes. El fin de bloque ordena
+     después de cualquier byte. La inversa es la clásica: orden estable de la columna, se arranca
+     en la posición del fin y se avanza `n` veces.
+   - **Run-length**: después de 5 bytes iguales viene un byte con el largo total de la racha. Se
+     agregan los que faltan y la cuenta vuelve a cero.
+3. `Net/UzFile.cpp` lo implementa. Reproduce byte a byte `Engine.u` (1,2 MB, cuatro bloques) y
+   otros cuatro archivos comprimidos con 436, y uno comprimido con 469.
+
+### Navegador de servidores en la red local
+
+Así lo hace el juego original (script público de `IpDrv.UdpBeacon` y `UBrowser.UBrowserLocalLink`,
+y verificado contra los servidores 436 y 469):
+
+- el cliente manda `REPORTQUERY` por broadcast a los puertos 8777 a 8786 (`ServerBeaconPort` + 0..9);
+- cada servidor contesta desde su puerto de beacon con `ut <puerto de consulta>` (`BeaconProduct`);
+  a `REPORT` contesta `ut <puerto del juego> <descripción>`;
+- el puerto de consulta (`UdpServerQuery`, normalmente el del juego + 1) contesta `\info\` con
+  `\hostname\...\hostport\...\mapname\...\numplayers\...\maxplayers\...\gamever\...\final\`.
+
+El launcher (`LanBrowser.java`, botón **Buscar en LAN** del diálogo Conectar) hace lo mismo y
+muestra nombre, mapa, tipo de juego, jugadores, ping y versión. El emulador de Android no reenvía
+broadcasts a la computadora que lo corre: ahí también se pregunta directamente a `10.0.2.2`.
 
 ## Plan de pruebas
 
@@ -344,6 +398,11 @@ cambiando una propiedad cada 1,5 s y mirando qué índice llegaba:
   por el redirect HTTP y, si el HTTP no responde, por el canal. La segunda vez se usa la caché.
 - Probado también contra un servidor 469e (parche oficial de OldUnreal en una carpeta temporal):
   entrada, bots, armas, disparo, daño y descarga de NetProbe por el canal.
+- Cambio de mapa durante la partida (`FragLimit=1`): cuatro mapas seguidos contra 436 y tres
+  contra 469, sin volver al menú.
+- Descarga de NetProbe como `.uz` por el redirect HTTP de un servidor 436 con `UseCompression=True`
+  (servido lento a propósito para ver la pantalla de avance).
+- **Buscar en LAN** encuentra los servidores 436 y 469 y entra al elegido.
 - Armas: fuego primario y secundario, munición, impactos, daño, bajas y cambio de arma con NEXT.
 - `--es netDebug` pone el log de canales, de las llamadas recibidas y un resumen cada 2 s.
   Se pueden agregar palabras, separadas por comas (solo para pruebas):
@@ -356,8 +415,7 @@ cambiando una propiedad cada 1,5 s y mirando qué índice llegaba:
 
 ## Pendientes conocidos
 
-- Archivos `.uz` del redirect HTTP (hoy se usa el canal en su lugar).
-- Cambio de mapa del servidor durante la partida.
-- Avance de la descarga en pantalla: hoy solo se ve en el log.
 - Servidores 451 (sin probar todavía).
+- Lista de servidores de Internet (servidores maestros).
+- Contraseña de servidor y espectador.
 - Unreal Gold en red.

@@ -24,7 +24,7 @@ class BW:
         while len(b)%8: b.append(0)
         return bytes(sum(b[i+j]<<j for j in range(8)) for i in range(0,len(b),8))
 def uresp(c):
-    M=0xffffffff; v=((((c<<16)|(c>>16))&M)^((c*0xED)&M)^0x93fe92ce)
+    M=0xffffffff; v=((((c<<16)^(c>>16))&M)^((c*0xED)&M)^0x93fe92ce)
     return v-(1<<32) if v&0x80000000 else v
 srv=("127.0.0.1",int(sys.argv[1])); dur=float(sys.argv[2]); resp=sys.argv[3] if len(sys.argv)>3 else None
 out=open(sys.argv[4] if len(sys.argv)>4 else "pyclient.log","w")

@@ -8,8 +8,10 @@ using namespace NetProtocol;
 
 int32_t NetClientConnection::ChallengeResponse(uint32_t challenge)
 {
-	uint32_t rotated = (challenge << 16) | (challenge >> 16);
-	return (int32_t)(rotated ^ (challenge * 0xEDu) ^ 0x93FE92CEu);
+	// (C << 16) XOR (C >> 16) with a sign-extending shift: for a negative challenge (469 servers
+	// send them) the high half is inverted compared to a plain rotation.
+	uint32_t mixed = (challenge << 16) ^ (uint32_t)((int32_t)challenge >> 16);
+	return (int32_t)(mixed ^ (challenge * 0xEDu) ^ 0x93FE92CEu);
 }
 
 bool NetClientConnection::Connect(const std::string& address, const std::string& url, int speed)
