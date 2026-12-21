@@ -39,8 +39,9 @@ They apply on top of the base commit with `git am`.
 | 0017 | Network stage 2b: replicated actors, `ServerMove` and the VM hook for calls sent to the server; simulated-only events and state code on a client |
 | 0018 | Network stage 3a: channel sequences kept across reopen, references to channels not open yet, non-simulated calls skipped on simulated proxies, movement prediction for other pawns |
 | 0019 | Network stage 3b: package GUID check and downloads (HTTP redirect or file channel) into `Cache/`, `Net/HttpGet`, connection failure messages |
+| 0020 | Network stage 3c: `HAVE` for packages with fewer local generations than the server's, to join UT 469 servers |
 
 Most changes are under `#ifdef __ANDROID__` or in Android-only files, so desktop builds behave
 as upstream.
-Patches 0014 to 0019 are the exception. 0015 to 0019 add the `Net/` code, which only runs when the start URL is a server address (or for a debug log); 0019 adds `PackageManager::FindPackageFile` and `SetPackageFile`, used only when joining. 0016 also fixes `Package::GetExportName` for every platform. In 0014, the actor cleanup, the mesh change and the ini fixes apply to every
+Patches 0014 to 0020 are the exception. 0015 to 0020 add the `Net/` code, which only runs when the start URL is a server address (or for a debug log); 0019 adds `PackageManager::FindPackageFile` and `SetPackageFile`, used only when joining. 0016 also fixes `Package::GetExportName` for every platform. In 0014, the actor cleanup, the mesh change and the ini fixes apply to every
 platform.
