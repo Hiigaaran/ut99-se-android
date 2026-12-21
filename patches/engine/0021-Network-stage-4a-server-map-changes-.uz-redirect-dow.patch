@@ -1,0 +1,798 @@
+From 3f5cfd0e84bf8caaf049f2a4160f98e595f4ff19 Mon Sep 17 00:00:00 2001
+From: Hiigaaran <7771808+Hiigaaran@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 20:11:27 -0300
+Subject: [PATCH 21/22] Network stage 4a: server map changes, .uz redirect
+ downloads, progress screen
+
+- ClientTravel from the server (a relative travel) closes the connection,
+  connects again to the same server and loads its next map, like the
+  original client. A server address travel joins that server; a local
+  travel or the menu leaves the network game. A dropped connection goes
+  back to the menu with the reason on screen.
+- The connection keeps its own clock (blocking waits no longer break its
+  timers) and closes the control channel when leaving.
+- Net/UzFile: .uz decompression written from the observed format (Huffman,
+  move-to-front, Burrows-Wheeler blocks, run length); checked byte for byte
+  against files made by ucc compress in 436 and 469. Compressed HTTP
+  redirects now download <file>.uz.
+- A black status screen shows the server being joined and the download
+  progress.
+- Fix a crash: relative ClientTravel read the difficulty of a GameInfo that
+  a network client does not have.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ CMakeLists.txt                           |   2 +
+ SurrealEngine/Engine.cpp                 | 135 ++++++++++--
+ SurrealEngine/Engine.h                   |   8 +-
+ SurrealEngine/Net/HttpGet.cpp            |   9 +-
+ SurrealEngine/Net/HttpGet.h              |   4 +-
+ SurrealEngine/Net/NetConnection.cpp      |  20 +-
+ SurrealEngine/Net/NetConnection.h        |   9 +-
+ SurrealEngine/Net/UzFile.cpp             | 249 +++++++++++++++++++++++
+ SurrealEngine/Net/UzFile.h               |  12 ++
+ SurrealEngine/Render/RenderSubsystem.cpp |  31 +++
+ SurrealEngine/Render/RenderSubsystem.h   |   2 +
+ 11 files changed, 451 insertions(+), 30 deletions(-)
+ create mode 100644 engine/SurrealEngine/Net/UzFile.cpp
+ create mode 100644 engine/SurrealEngine/Net/UzFile.h
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index a7c737b..40894d3 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -726,6 +726,8 @@ set(SURREALCOMMON_SOURCES
+ 	SurrealEngine/Net/HttpGet.cpp
+ 	SurrealEngine/Net/HttpGet.h
+ 	SurrealEngine/Net/NetSocket.cpp
++	SurrealEngine/Net/UzFile.cpp
++	SurrealEngine/Net/UzFile.h
+ 	SurrealEngine/Net/NetSocket.h
+ 	SurrealEngine/Net/Replication.cpp
+ 	SurrealEngine/Net/Replication.h
+diff --git a/SurrealEngine/Engine.cpp b/SurrealEngine/Engine.cpp
+index 97e3bd2..929c4da 100644
+--- a/SurrealEngine/Engine.cpp
++++ b/SurrealEngine/Engine.cpp
+@@ -45,6 +45,7 @@
+ #include <thread>
+ #include <atomic>
+ #include "Net/HttpGet.h"
++#include "Net/UzFile.h"
+ #include "Packages/Engine/Subsystems/UGameEngine.h"
+ #include "Packages/Engine/Subsystems/USurrealRenderDevice.h"
+ #include "Packages/Engine/Subsystems/USurrealAudioDevice.h"
+@@ -172,24 +173,16 @@ void Engine::Run()
+ 		GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap")) :
+ 		UnrealURL(GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap")), LaunchInfo.url);
+ 
+-	// A server address instead of a map name joins a network game (work in progress, see docs/multiplayer.md).
+-	bool joinedServer = false;
++	// A server address instead of a map name joins a network game (see docs/multiplayer.md).
+ 	if (IsServerAddress(startURL.Map))
+ 	{
+-		joinedServer = ConnectToServer(startURL);
+-		if (!joinedServer)
+-			startURL = GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap"));
++		JoinServer(startURL);
+ 	}
+-
+-	NetClientMode = joinedServer;
+-	LoadMap(startURL);
+-
+-	if (joinedServer)
+-		StartNetClient();
+ 	else
++	{
++		LoadMap(startURL);
+ 		LoginPlayer();
+-	if (!netFailure.empty())
+-		ShowProgressMessage("Connection failed", netFailure);
++	}
+ 
+ 	auto objprop = GC::Alloc<UObjectProperty>(NameString(), nullptr, ObjectFlags::NoFlags);
+ 	auto vecprop = GC::Alloc<UStructProperty>(NameString(), nullptr, ObjectFlags::NoFlags);
+@@ -219,11 +212,11 @@ void Engine::Run()
+ 
+ 		if (netConnection)
+ 		{
+-			netConnection->Tick(TotalTime);
++			netConnection->Tick();
+ 			if (netConnection->GetState() == NetClientConnection::State::Failed)
+ 			{
+ 				LogMessage("Net: disconnected: " + netConnection->GetError());
+-				ShowProgressMessage("Disconnected", netConnection->GetError());
++				netDropped = netConnection->GetError();
+ 				netConnection.reset();
+ 			}
+ 			else
+@@ -357,6 +350,30 @@ void Engine::Run()
+ 			}
+ 		}
+ 
++		// Network games: a relative travel keeps the server (the server changes map and sends
++		// ClientTravel), a server address joins that server, anything else leaves the game.
++		if (!ClientTravelInfo.URL.Map.empty() && (IsServerAddress(ClientTravelInfo.URL.Map) || (NetClientMode && ClientTravelInfo.TravelType == ETravelType::TRAVEL_Relative)))
++		{
++			UnrealURL url = netJoinURL;
++			if (IsServerAddress(ClientTravelInfo.URL.Map))
++				url = ClientTravelInfo.URL;
++			ClientTravelInfo.URL.Clear();
++			LogMessage("Net: travel to " + url.Map);
++			JoinServer(url);
++		}
++		else if (!netDropped.empty())
++		{
++			std::string reason = netDropped;
++			LeaveNetGame();
++			LoadMap(GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap")));
++			LoginPlayer();
++			ShowProgressMessage("Disconnected", reason);
++		}
++		else if (NetClientMode && (!ClientTravelInfo.URL.Map.empty() || ClientTravelInfo.TravelToEntryLevel))
++		{
++			LeaveNetGame();
++		}
++
+ 		if (ClientTravelInfo.URL.HasOption("restart"))
+ 		{
+ 			LoadMap(LevelInfo->URL, Level->TravelInfo);
+@@ -689,8 +706,8 @@ void Engine::ClientTravel(const std::string& newURL, ETravelType travelType, boo
+ 	else if (travelType == ETravelType::TRAVEL_Relative)
+ 	{
+ 		ClientTravelInfo.URL = UnrealURL(ClientTravelInfo.URL, url);
+-		// Add difficulty if it isn't there
+-		if (ClientTravelInfo.URL.GetOption("Difficulty").empty())
++		// Add difficulty if it isn't there (a network client has no GameInfo)
++		if (GameInfo && ClientTravelInfo.URL.GetOption("Difficulty").empty())
+ 		{
+ 			ClientTravelInfo.URL.AddOrReplaceOption("Difficulty=" + std::to_string(GameInfo->Difficulty()));
+ 		}
+@@ -1149,9 +1166,42 @@ void Engine::ShowProgressMessage(const std::string& title, const std::string& te
+ 	}
+ }
+ 
++// Joins the server url.Map names and loads its map. If that fails, loads the default map and
++// shows why.
++void Engine::JoinServer(UnrealURL url)
++{
++	LeaveNetGame();
++	bool joined = ConnectToServer(url);
++	if (!joined)
++		url = GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap"));
++	NetClientMode = joined;
++	LoadMap(url);
++	if (joined)
++	{
++		StartNetClient();
++	}
++	else
++	{
++		LoginPlayer();
++		ShowProgressMessage("Connection failed", netFailure);
++	}
++}
++
++void Engine::LeaveNetGame()
++{
++	if (netConnection)
++		netConnection->Disconnect();
++	netConnection.reset();
++	netWorld.reset();
++	netPackageMap.clear();
++	netDropped.clear();
++	NetClientMode = false;
++}
++
+ bool Engine::ConnectToServer(UnrealURL& url)
+ {
+ 	netFailure.clear();
++	netJoinURL = url;
+ 	std::string address = url.Map;
+ 	if (address.rfind("unreal://", 0) == 0)
+ 		address = address.substr(9);
+@@ -1193,11 +1243,11 @@ bool Engine::ConnectToServer(UnrealURL& url)
+ 
+ 	// The map name comes with WELCOME; wait for it here (up to 15 seconds).
+ 	auto start = std::chrono::steady_clock::now();
+-	netConnectStart = start;
+ 	while (true)
+ 	{
+ 		double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+-		netConnection->Tick(elapsed);
++		netConnection->Tick();
++		ShowNetScreen({ "Connecting to " + address });
+ 		auto state = netConnection->GetState();
+ 		if (state == NetClientConnection::State::Welcomed)
+ 			break;
+@@ -1325,10 +1375,35 @@ static std::string UpperCase(std::string text)
+ // <GUID>.uxx with an entry in Cache/cache.ini, like the original client.
+ // Gets the file of a package from the server: from its HTTP redirect when it offers one
+ // (uncompressed only), else over a file channel. Keeps the connection ticking meanwhile.
++void Engine::ShowNetScreen(const std::vector<std::string>& lines)
++{
++	auto now = std::chrono::steady_clock::now();
++	if (now - netScreenTime < std::chrono::milliseconds(100))
++		return;
++	netScreenTime = now;
++	try
++	{
++		viewport->SetViewportRect(0, 0, window->GetPixelWidth(), window->GetPixelHeight());
++		render->DrawMessageScreen(lines);
++	}
++	catch (const std::exception& e)
++	{
++		LogMessage(std::string("Net: could not draw the status screen: ") + e.what());
++	}
++}
++
++void Engine::ShowDownloadProgress(const std::string& fileName, uint64_t received, uint64_t size)
++{
++	std::string progress = std::to_string(received / 1024) + " KB";
++	if (size > 0)
++		progress = std::to_string(std::min<uint64_t>(100, received * 100 / size)) + "%  (" + progress + " of " + std::to_string(size / 1024) + " KB)";
++	ShowNetScreen({ "Connecting to " + netJoinURL.Map, "Downloading " + fileName, progress });
++}
++
+ bool Engine::DownloadNetPackage(const std::string& fileName, const std::string& guid, int size, std::vector<uint8_t>& data, std::string& error)
+ {
+ 	auto tick = [&]() {
+-		netConnection->Tick(std::chrono::duration<double>(std::chrono::steady_clock::now() - netConnectStart).count());
++		netConnection->Tick();
+ 		return netConnection->GetState() != NetClientConnection::State::Failed;
+ 	};
+ 
+@@ -1341,20 +1416,26 @@ bool Engine::DownloadNetPackage(const std::string& fileName, const std::string&
+ 			channelAllowed = true;
+ 			continue;
+ 		}
+-		if (manager.Class != "IpDrv.HTTPDownload" || manager.Compression || manager.Params.empty())
++		if (manager.Class != "IpDrv.HTTPDownload" || manager.Params.empty())
+ 			continue;
+ 
++		// With compression the redirect holds <file>.uz (see Net/UzFile.h).
+ 		std::string url = manager.Params;
+ 		if (url.back() != '/')
+ 			url += "/";
+ 		url += fileName;
++		if (manager.Compression)
++			url += ".uz";
+ 		LogMessage("Net: downloading " + url);
+ 		std::string httpError;
+ 		std::atomic<bool> finished = false;
++		std::atomic<uint64_t> received = 0;
+ 		bool ok = false;
+-		std::thread worker([&]() { ok = HttpGet(url, data, httpError, 30); finished = true; });
++		std::vector<uint8_t> body;
++		std::thread worker([&]() { ok = HttpGet(url, body, httpError, 30, &received); finished = true; });
+ 		while (!finished)
+ 		{
++			ShowDownloadProgress(fileName, received, manager.Compression ? 0 : size);
+ 			if (!tick())
+ 				break;
+ 			std::this_thread::sleep_for(std::chrono::milliseconds(10));
+@@ -1365,6 +1446,15 @@ bool Engine::DownloadNetPackage(const std::string& fileName, const std::string&
+ 			error = "lost the connection while downloading " + fileName;
+ 			return false;
+ 		}
++		if (ok && manager.Compression)
++		{
++			std::string storedName;
++			ok = DecompressUz(body, data, storedName, httpError);
++		}
++		else if (ok)
++		{
++			data = std::move(body);
++		}
+ 		if (ok)
+ 			return true;
+ 		LogMessage("Net: " + httpError);
+@@ -1383,6 +1473,7 @@ bool Engine::DownloadNetPackage(const std::string& fileName, const std::string&
+ 	while (netConnection->GetDownloadState() == NetClientConnection::DownloadState::Running)
+ 	{
+ 		double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
++		ShowDownloadProgress(fileName, netConnection->GetDownloadedBytes(), size);
+ 		if (!tick() || elapsed > limit)
+ 		{
+ 			error = "download of " + fileName + " failed";
+diff --git a/SurrealEngine/Engine.h b/SurrealEngine/Engine.h
+index 579ec04..0573a67 100644
+--- a/SurrealEngine/Engine.h
++++ b/SurrealEngine/Engine.h
+@@ -100,8 +100,14 @@ public:
+ 	bool GetNetPackages(std::string& error);
+ 	void ShowProgressMessage(const std::string& title, const std::string& text);
+ 	std::string netFailure;
++	std::string netDropped; // the connection broke during the game: go back to the menu
++	UnrealURL netJoinURL;   // the server address and options of the current network game
++	void JoinServer(UnrealURL url);
++	void LeaveNetGame();
++	void ShowNetScreen(const std::vector<std::string>& lines);
++	void ShowDownloadProgress(const std::string& fileName, uint64_t received, uint64_t size);
++	std::chrono::steady_clock::time_point netScreenTime;
+ 	bool DownloadNetPackage(const std::string& fileName, const std::string& guid, int size, std::vector<uint8_t>& data, std::string& error);
+-	std::chrono::steady_clock::time_point netConnectStart;
+ 	int NetPackageCounts(Package* package, int generation, uint32_t& objects, uint32_t& names);
+ 	void StartNetClient();
+ 	void UpdateNetClientView();
+diff --git a/SurrealEngine/Net/HttpGet.cpp b/SurrealEngine/Net/HttpGet.cpp
+index 207b2b5..471d693 100644
+--- a/SurrealEngine/Net/HttpGet.cpp
++++ b/SurrealEngine/Net/HttpGet.cpp
+@@ -4,6 +4,7 @@
+ #include <cstring>
+ #include <cstdlib>
+ #include <cctype>
++#include <algorithm>
+ 
+ #ifdef _WIN32
+ #include <WinSock2.h>
+@@ -53,7 +54,7 @@ namespace
+ 		return !hostPort.empty();
+ 	}
+ 
+-	bool Request(const std::string& url, int timeoutSeconds, int& status, std::string& headers, std::vector<uint8_t>& body, std::string& error)
++	bool Request(const std::string& url, int timeoutSeconds, int& status, std::string& headers, std::vector<uint8_t>& body, std::string& error, std::atomic<uint64_t>* received)
+ 	{
+ 		std::string hostPort, path;
+ 		if (!SplitUrl(url, hostPort, path))
+@@ -124,6 +125,8 @@ namespace
+ 				return false;
+ 			}
+ 			response.insert(response.end(), buffer, buffer + n);
++			if (received)
++				*received = response.size();
+ 		}
+ 		CloseNative(s);
+ 
+@@ -170,14 +173,14 @@ namespace
+ 	}
+ }
+ 
+-bool HttpGet(const std::string& url, std::vector<uint8_t>& body, std::string& error, int timeoutSeconds)
++bool HttpGet(const std::string& url, std::vector<uint8_t>& body, std::string& error, int timeoutSeconds, std::atomic<uint64_t>* received)
+ {
+ 	std::string current = url;
+ 	for (int redirect = 0; redirect < 4; redirect++)
+ 	{
+ 		int status = 0;
+ 		std::string headers;
+-		if (!Request(current, timeoutSeconds, status, headers, body, error))
++		if (!Request(current, timeoutSeconds, status, headers, body, error, received))
+ 			return false;
+ 		if (status == 200)
+ 			return true;
+diff --git a/SurrealEngine/Net/HttpGet.h b/SurrealEngine/Net/HttpGet.h
+index 9398b09..1579856 100644
+--- a/SurrealEngine/Net/HttpGet.h
++++ b/SurrealEngine/Net/HttpGet.h
+@@ -3,8 +3,10 @@
+ #include <cstdint>
+ #include <string>
+ #include <vector>
++#include <atomic>
+ 
+ // Minimal blocking HTTP/1.0 GET over plain TCP for package redirects (servers set
+ // IpDrv.HTTPDownload.RedirectToURL). Follows up to three redirects. No TLS.
+ // Returns true and the body on status 200; otherwise false and a message in error.
+-bool HttpGet(const std::string& url, std::vector<uint8_t>& body, std::string& error, int timeoutSeconds = 30);
++// received, when given, counts the bytes that arrived so far (for a progress display).
++bool HttpGet(const std::string& url, std::vector<uint8_t>& body, std::string& error, int timeoutSeconds = 30, std::atomic<uint64_t>* received = nullptr);
+diff --git a/SurrealEngine/Net/NetConnection.cpp b/SurrealEngine/Net/NetConnection.cpp
+index d2426f4..2cdc98c 100644
+--- a/SurrealEngine/Net/NetConnection.cpp
++++ b/SurrealEngine/Net/NetConnection.cpp
+@@ -47,6 +47,22 @@ void NetClientConnection::Close()
+ 	PackageMapSize = 0;
+ }
+ 
++void NetClientConnection::Disconnect()
++{
++	if (state != State::Closed && state != State::Failed && socket.IsOpen())
++	{
++		NetBunch bunch;
++		bunch.bControl = true;
++		bunch.bClose = true;
++		bunch.bReliable = true;
++		bunch.ChIndex = 0;
++		bunch.ChType = ChType_Control;
++		QueueReliable(std::move(bunch));
++		SendPacket(now);
++	}
++	Close();
++}
++
+ void NetClientConnection::Join()
+ {
+ 	if (state == State::Welcomed)
+@@ -134,9 +150,9 @@ void NetClientConnection::QueueReliable(NetBunch bunch)
+ 	sendQueue.push_back(std::move(bunch));
+ }
+ 
+-void NetClientConnection::Tick(double time)
++void NetClientConnection::Tick()
+ {
+-	now = time;
++	now = std::chrono::duration<double>(std::chrono::steady_clock::now() - clockStart).count();
+ 	if (state == State::Closed || state == State::Failed)
+ 		return;
+ 
+diff --git a/SurrealEngine/Net/NetConnection.h b/SurrealEngine/Net/NetConnection.h
+index d1e3ecf..7aedafc 100644
+--- a/SurrealEngine/Net/NetConnection.h
++++ b/SurrealEngine/Net/NetConnection.h
+@@ -8,6 +8,7 @@
+ #include <map>
+ #include <string>
+ #include <vector>
++#include <chrono>
+ 
+ // Client side connection to an Unreal Engine 1 server (UT 436 protocol, see docs/multiplayer.md).
+ // Owns the UDP socket, numbers and acknowledges packets, resends reliable bunches that were
+@@ -47,7 +48,11 @@ public:
+ 	void Close();
+ 
+ 	// Receives what arrived, handles it and sends what is due. Call it every frame.
+-	void Tick(double now);
++	// The connection keeps its own clock, so blocking waits elsewhere don't confuse its timers.
++	void Tick();
++
++	// Tells the server we leave (closes the control channel) and closes the socket.
++	void Disconnect();
+ 
+ 	void Join();
+ 	// HAVE lines sent just before JOIN.
+@@ -59,6 +64,7 @@ public:
+ 	enum class DownloadState { None, Running, Done, Failed };
+ 	DownloadState GetDownloadState() const { return downloadState; }
+ 	const std::vector<uint8_t>& GetDownload() const { return download; }
++	size_t GetDownloadedBytes() const { return download.size(); }
+ 
+ 	// Queues a bunch of data for an actor channel the server opened.
+ 	void SendActorBunch(uint32_t channel, const BitWriter& data, bool reliable);
+@@ -129,6 +135,7 @@ private:
+ 	std::vector<PackageUse> uses;
+ 	std::vector<DownloadManager> downloadManagers;
+ 	std::vector<std::string> haveMessages;
++	std::chrono::steady_clock::time_point clockStart = std::chrono::steady_clock::now();
+ 	uint32_t downloadChannel = 0;
+ 	DownloadState downloadState = DownloadState::None;
+ 	std::vector<uint8_t> download;
+diff --git a/SurrealEngine/Net/UzFile.cpp b/SurrealEngine/Net/UzFile.cpp
+new file mode 100644
+index 0000000..80d284f
+--- /dev/null
++++ b/SurrealEngine/Net/UzFile.cpp
+@@ -0,0 +1,249 @@
++#include "UzFile.h"
++
++#include <cstring>
++
++namespace
++{
++	class BitInput
++	{
++	public:
++		BitInput(const uint8_t* data, size_t size) : data(data), bitCount(size * 8) {}
++
++		bool Bit(int& value)
++		{
++			if (pos >= bitCount)
++				return false;
++			value = (data[pos >> 3] >> (pos & 7)) & 1;
++			pos++;
++			return true;
++		}
++
++		bool Bits(int count, int& value)
++		{
++			value = 0;
++			for (int i = 0; i < count; i++)
++			{
++				int bit;
++				if (!Bit(bit))
++					return false;
++				value |= bit << i;
++			}
++			return true;
++		}
++
++	private:
++		const uint8_t* data;
++		size_t bitCount;
++		size_t pos = 0;
++	};
++
++	uint32_t ReadU32(const uint8_t* p)
++	{
++		return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
++	}
++
++	// Huffman tree, stored before the codes: a 1 bit is an inner node followed by its two
++	// children (0 side first), a 0 bit is a leaf followed by its 8 bit symbol.
++	struct HuffmanNode
++	{
++		int Child[2] = { -1, -1 };
++		int Symbol = -1;
++	};
++
++	bool ReadTree(BitInput& input, std::vector<HuffmanNode>& nodes, int depth, int& index)
++	{
++		if (depth > 300 || nodes.size() > 1024)
++			return false;
++		int inner;
++		if (!input.Bit(inner))
++			return false;
++		index = (int)nodes.size();
++		nodes.emplace_back();
++		if (!inner)
++			return input.Bits(8, nodes[index].Symbol);
++		for (int side = 0; side < 2; side++)
++		{
++			int child;
++			if (!ReadTree(input, nodes, depth + 1, child))
++				return false;
++			nodes[index].Child[side] = child;
++		}
++		return true;
++	}
++
++	bool UndoHuffman(const uint8_t* data, size_t size, std::vector<uint8_t>& out)
++	{
++		if (size < 4)
++			return false;
++		uint32_t length = ReadU32(data);
++		if (length > 512u * 1024 * 1024)
++			return false;
++		BitInput input(data + 4, size - 4);
++		std::vector<HuffmanNode> nodes;
++		int root;
++		if (!ReadTree(input, nodes, 0, root))
++			return false;
++		out.clear();
++		out.reserve(length);
++		for (uint32_t i = 0; i < length; i++)
++		{
++			int node = root;
++			while (nodes[node].Symbol < 0)
++			{
++				int bit;
++				if (!input.Bit(bit))
++					return false;
++				node = nodes[node].Child[bit];
++			}
++			out.push_back((uint8_t)nodes[node].Symbol);
++		}
++		return true;
++	}
++
++	void UndoMoveToFront(std::vector<uint8_t>& data)
++	{
++		uint8_t list[256];
++		for (int i = 0; i < 256; i++)
++			list[i] = (uint8_t)i;
++		for (uint8_t& value : data)
++		{
++			int index = value;
++			uint8_t symbol = list[index];
++			memmove(list + 1, list, index);
++			list[0] = symbol;
++			value = symbol;
++		}
++	}
++
++	// Each block: int32 length n, int32 (unused here), int32 end position, then n+1 bytes: the last
++	// column of the sorted rotations with an end marker at the end position, which sorts after
++	// every byte. Decoding starts at the end marker's row.
++	bool UndoBurrowsWheeler(const std::vector<uint8_t>& in, std::vector<uint8_t>& out)
++	{
++		out.clear();
++		size_t pos = 0;
++		std::vector<uint32_t> order;
++		while (pos < in.size())
++		{
++			if (in.size() - pos < 12)
++				return false;
++			uint32_t length = ReadU32(&in[pos]);
++			uint32_t end = ReadU32(&in[pos + 8]);
++			pos += 12;
++			if (length > in.size() - pos - 1 || end > length)
++				return false;
++			const uint8_t* column = &in[pos];
++			uint32_t count = length + 1;
++			pos += count;
++
++			// Stable sort of the column by symbol (the end marker is symbol 256).
++			uint32_t start[258] = {};
++			for (uint32_t i = 0; i < count; i++)
++				start[(i == end ? 256 : column[i]) + 1]++;
++			for (int s = 1; s < 258; s++)
++				start[s] += start[s - 1];
++			order.resize(count);
++			for (uint32_t i = 0; i < count; i++)
++				order[start[i == end ? 256 : column[i]]++] = i;
++
++			uint32_t row = end;
++			for (uint32_t i = 0; i < length; i++)
++			{
++				row = order[row];
++				if (row == end)
++					return false;
++				out.push_back(column[row]);
++			}
++		}
++		return true;
++	}
++
++	// After five equal bytes comes one byte with the length of the whole run.
++	bool UndoRunLength(const std::vector<uint8_t>& in, std::vector<uint8_t>& out)
++	{
++		out.clear();
++		out.reserve(in.size() * 2);
++		int run = 0;
++		int previous = -1;
++		for (size_t i = 0; i < in.size(); i++)
++		{
++			uint8_t value = in[i];
++			out.push_back(value);
++			run = (value == previous) ? run + 1 : 1;
++			previous = value;
++			if (run == 5 && i + 1 < in.size())
++			{
++				int total = in[++i];
++				if (total < 5)
++					return false;
++				out.insert(out.end(), total - 5, value);
++				run = 0;
++				previous = -1;
++			}
++		}
++		return true;
++	}
++
++	// UE1 compact index: sign and 6 bits, then 7 bits per byte while the high bit is set.
++	bool ReadCompactIndex(const std::vector<uint8_t>& data, size_t& pos, int& value)
++	{
++		if (pos >= data.size())
++			return false;
++		uint8_t b = data[pos++];
++		bool negative = (b & 0x80) != 0;
++		int result = b & 0x3f;
++		if (b & 0x40)
++		{
++			int shift = 6;
++			do
++			{
++				if (pos >= data.size() || shift > 27)
++					return false;
++				b = data[pos++];
++				result |= (b & 0x7f) << shift;
++				shift += 7;
++			} while (b & 0x80);
++		}
++		value = negative ? -result : result;
++		return true;
++	}
++}
++
++bool DecompressUz(const std::vector<uint8_t>& in, std::vector<uint8_t>& out, std::string& fileName, std::string& error)
++{
++	if (in.size() < 5 || ReadU32(in.data()) != 1234)
++	{
++		error = "not a .uz file";
++		return false;
++	}
++	size_t pos = 4;
++	int nameLength;
++	if (!ReadCompactIndex(in, pos, nameLength) || nameLength < 0 || (size_t)nameLength > in.size() - pos)
++	{
++		error = "bad file name in .uz file";
++		return false;
++	}
++	fileName.assign((const char*)&in[pos], nameLength);
++	while (!fileName.empty() && fileName.back() == 0)
++		fileName.pop_back();
++	pos += nameLength;
++
++	std::vector<uint8_t> a, b;
++	if (!UndoHuffman(in.data() + pos, in.size() - pos, a))
++	{
++		error = "bad Huffman data in .uz file";
++		return false;
++	}
++	UndoMoveToFront(a);
++	if (!UndoBurrowsWheeler(a, b))
++	{
++		error = "bad block data in .uz file";
++		return false;
++	}
++	if (!UndoRunLength(b, out))
++	{
++		error = "bad run length data in .uz file";
++		return false;
++	}
++	return true;
++}
+diff --git a/SurrealEngine/Net/UzFile.h b/SurrealEngine/Net/UzFile.h
+new file mode 100644
+index 0000000..991457d
+--- /dev/null
++++ b/SurrealEngine/Net/UzFile.h
+@@ -0,0 +1,12 @@
++#pragma once
++
++#include <cstdint>
++#include <string>
++#include <vector>
++
++// Reads the .uz files of UE1 package redirects (made by "ucc compress", the same format in 436 and
++// 469). Written from the observed format, see docs/multiplayer.md:
++//   int32 1234, FString file name, then four stages undone in this order:
++//   Huffman (one stream), move-to-front, Burrows-Wheeler (blocks) and run length.
++// Returns false and a message in error when the data is not a valid .uz file.
++bool DecompressUz(const std::vector<uint8_t>& in, std::vector<uint8_t>& out, std::string& fileName, std::string& error);
+diff --git a/SurrealEngine/Render/RenderSubsystem.cpp b/SurrealEngine/Render/RenderSubsystem.cpp
+index f3fcef6..2fbf80d 100644
+--- a/SurrealEngine/Render/RenderSubsystem.cpp
++++ b/SurrealEngine/Render/RenderSubsystem.cpp
+@@ -12,6 +12,8 @@
+ #include "Packages/Engine/Resources/Level/UPolys.h"
+ #include "VM/ScriptCall.h"
+ #include "Engine.h"
++#include "Packages/Engine/UCanvas.h"
++#include "Packages/Engine/Resources/UFont.h"
+ 
+ RenderSubsystem::RenderSubsystem(RenderDevice* renderdevice) : Device(renderdevice)
+ {
+@@ -58,6 +60,35 @@ void RenderSubsystem::DrawGame(float levelTimeElapsed)
+ 	Device->Unlock(true);
+ }
+ 
++void RenderSubsystem::DrawMessageScreen(const std::vector<std::string>& lines)
++{
++	Device->Brightness = engine->client->Brightness;
++	Device->Lock(vec4(0.5f, 0.5f, 0.5f, 1.0f), vec4(0.0f, 0.0f, 0.0f, 1.0f), vec4(0.0f), nullptr, nullptr);
++	ResetCanvas();
++	Device->SetSceneNode(&Canvas.Frame);
++
++	UFont* font = engine->canvas ? engine->canvas->BigFont() : nullptr;
++	if (!font && engine->canvas)
++		font = engine->canvas->MedFont();
++	if (font)
++	{
++		float sizeX = engine->viewport->ViewportWidth() / (float)Canvas.uiscale;
++		float sizeY = engine->viewport->ViewportHeight() / (float)Canvas.uiscale;
++		float lineHeight = GetTextSize(font, "X").y + 4.0f;
++		float curY = (sizeY - lineHeight * lines.size()) * 0.5f;
++		for (const std::string& text : lines)
++		{
++			float curX = (sizeX - GetTextSize(font, text).x) * 0.5f;
++			float curXL = 0.0f;
++			float curYL = 0.0f;
++			DrawText(font, vec4(1.0f), 0.0f, 0.0f, curX, curY, curXL, curYL, false, text, PF_NoSmooth | PF_Masked, false);
++			curY += lineHeight;
++		}
++	}
++
++	Device->Unlock(true);
++}
++
+ void RenderSubsystem::DrawEditorViewport()
+ {
+ 	Device->Brightness = engine->client->Brightness;
+diff --git a/SurrealEngine/Render/RenderSubsystem.h b/SurrealEngine/Render/RenderSubsystem.h
+index 52ca8e2..8af21a3 100644
+--- a/SurrealEngine/Render/RenderSubsystem.h
++++ b/SurrealEngine/Render/RenderSubsystem.h
+@@ -23,6 +23,8 @@ public:
+ 	void DrawVideoFrame(TextureInfo* frame, TextureInfo* background);
+ 
+ 	void DrawGame(float levelTimeElapsed);
++	// A black screen with centered lines of text (network connection and download progress).
++	void DrawMessageScreen(const std::vector<std::string>& lines);
+ 	void OnMapLoaded();
+ 
+ 	void DrawActor(UActor* actor, bool WireFrame, bool ClearZ);
+-- 
+2.56.1.windows.2
+

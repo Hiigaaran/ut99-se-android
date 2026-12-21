@@ -40,8 +40,10 @@ They apply on top of the base commit with `git am`.
 | 0018 | Network stage 3a: channel sequences kept across reopen, references to channels not open yet, non-simulated calls skipped on simulated proxies, movement prediction for other pawns |
 | 0019 | Network stage 3b: package GUID check and downloads (HTTP redirect or file channel) into `Cache/`, `Net/HttpGet`, connection failure messages |
 | 0020 | Network stage 3c: `HAVE` for packages with fewer local generations than the server's, to join UT 469 servers |
+| 0021 | Network stage 4a: reconnect on server map changes, `.uz` downloads from the HTTP redirect (`Net/UzFile`), connect and download status screen (`RenderSubsystem::DrawMessageScreen`), own clock for the connection |
+| 0022 | Network stage 4b: challenge response for negative challenges (469 servers), join retries while the server changes maps |
 
 Most changes are under `#ifdef __ANDROID__` or in Android-only files, so desktop builds behave
 as upstream.
-Patches 0014 to 0020 are the exception. 0015 to 0020 add the `Net/` code, which only runs when the start URL is a server address (or for a debug log); 0019 adds `PackageManager::FindPackageFile` and `SetPackageFile`, used only when joining. 0016 also fixes `Package::GetExportName` for every platform. In 0014, the actor cleanup, the mesh change and the ini fixes apply to every
+Patches 0014 to 0022 are the exception. 0015 to 0022 add the `Net/` code and the status screen, which only run when the start URL is a server address (or for a debug log); 0021 also makes `Engine::ClientTravel` skip the difficulty option when there is no `GameInfo` (a network client); 0019 adds `PackageManager::FindPackageFile` and `SetPackageFile`, used only when joining. 0016 also fixes `Package::GetExportName` for every platform. In 0014, the actor cleanup, the mesh change and the ini fixes apply to every
 platform.

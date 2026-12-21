@@ -1,0 +1,106 @@
+From 70d1627d2a24b6c62be58c50d24e05900d704bec Mon Sep 17 00:00:00 2001
+From: Hiigaaran <7771808+Hiigaaran@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 20:37:47 -0300
+Subject: [PATCH 22/22] Network stage 4b: LAN server browser, 469 challenge
+ fix, version 0.4.0
+
+- Launcher: "Buscar en LAN" in the connect dialog finds servers the way
+  the game's own LAN browser does (REPORTQUERY broadcast to the beacon
+  ports, then \info\ on each query port) and joins the one picked. On
+  the emulator it also asks 10.0.2.2, since broadcasts do not reach the
+  host computer.
+- Challenge response: the first term is (C << 16) XOR (C >> 16) with a
+  sign-extending shift, not a rotation. Found by asking the original
+  client about negative challenges, which 469 servers send; about one
+  login in three to a 469 server failed before. 16 of 16 logins to a
+  469e server now succeed, 8 of them with negative challenges.
+- After a server map change, joining is retried for a few seconds while
+  the server is still loading the next map.
+- versionCode 6, versionName 0.4.0; README and docs/multiplayer.md
+  describe map changes, the .uz format and the LAN browser.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ SurrealEngine/Engine.cpp            | 22 +++++++++++++++++-----
+ SurrealEngine/Engine.h              |  2 +-
+ SurrealEngine/Net/NetConnection.cpp |  6 ++++--
+ 3 files changed, 22 insertions(+), 8 deletions(-)
+
+diff --git a/SurrealEngine/Engine.cpp b/SurrealEngine/Engine.cpp
+index 929c4da..7b8d4ab 100644
+--- a/SurrealEngine/Engine.cpp
++++ b/SurrealEngine/Engine.cpp
+@@ -354,12 +354,11 @@ void Engine::Run()
+ 		// ClientTravel), a server address joins that server, anything else leaves the game.
+ 		if (!ClientTravelInfo.URL.Map.empty() && (IsServerAddress(ClientTravelInfo.URL.Map) || (NetClientMode && ClientTravelInfo.TravelType == ETravelType::TRAVEL_Relative)))
+ 		{
+-			UnrealURL url = netJoinURL;
+-			if (IsServerAddress(ClientTravelInfo.URL.Map))
+-				url = ClientTravelInfo.URL;
++			bool serverTravel = !IsServerAddress(ClientTravelInfo.URL.Map);
++			UnrealURL url = serverTravel ? netJoinURL : ClientTravelInfo.URL;
+ 			ClientTravelInfo.URL.Clear();
+ 			LogMessage("Net: travel to " + url.Map);
+-			JoinServer(url);
++			JoinServer(url, serverTravel);
+ 		}
+ 		else if (!netDropped.empty())
+ 		{
+@@ -1168,10 +1167,23 @@ void Engine::ShowProgressMessage(const std::string& title, const std::string& te
+ 
+ // Joins the server url.Map names and loads its map. If that fails, loads the default map and
+ // shows why.
+-void Engine::JoinServer(UnrealURL url)
++void Engine::JoinServer(UnrealURL url, bool serverTravel)
+ {
+ 	LeaveNetGame();
+ 	bool joined = ConnectToServer(url);
++	// After a map change the server is still loading the next map for a few seconds, and an
++	// answer from the old level can make the login fail (469 says FAILURE CHALLENGE): try again.
++	for (int attempt = 1; !joined && serverTravel && attempt <= 5; attempt++)
++	{
++		LogMessage("Net: the server is changing maps, trying again");
++		auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
++		while (std::chrono::steady_clock::now() < until)
++		{
++			ShowNetScreen({ "The server is changing maps", "Connecting to " + url.Map });
++			std::this_thread::sleep_for(std::chrono::milliseconds(50));
++		}
++		joined = ConnectToServer(url);
++	}
+ 	if (!joined)
+ 		url = GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap"));
+ 	NetClientMode = joined;
+diff --git a/SurrealEngine/Engine.h b/SurrealEngine/Engine.h
+index 0573a67..03a9b11 100644
+--- a/SurrealEngine/Engine.h
++++ b/SurrealEngine/Engine.h
+@@ -102,7 +102,7 @@ public:
+ 	std::string netFailure;
+ 	std::string netDropped; // the connection broke during the game: go back to the menu
+ 	UnrealURL netJoinURL;   // the server address and options of the current network game
+-	void JoinServer(UnrealURL url);
++	void JoinServer(UnrealURL url, bool serverTravel = false);
+ 	void LeaveNetGame();
+ 	void ShowNetScreen(const std::vector<std::string>& lines);
+ 	void ShowDownloadProgress(const std::string& fileName, uint64_t received, uint64_t size);
+diff --git a/SurrealEngine/Net/NetConnection.cpp b/SurrealEngine/Net/NetConnection.cpp
+index 2cdc98c..db8fe20 100644
+--- a/SurrealEngine/Net/NetConnection.cpp
++++ b/SurrealEngine/Net/NetConnection.cpp
+@@ -8,8 +8,10 @@ using namespace NetProtocol;
+ 
+ int32_t NetClientConnection::ChallengeResponse(uint32_t challenge)
+ {
+-	uint32_t rotated = (challenge << 16) | (challenge >> 16);
+-	return (int32_t)(rotated ^ (challenge * 0xEDu) ^ 0x93FE92CEu);
++	// (C << 16) XOR (C >> 16) with a sign-extending shift: for a negative challenge (469 servers
++	// send them) the high half is inverted compared to a plain rotation.
++	uint32_t mixed = (challenge << 16) ^ (uint32_t)((int32_t)challenge >> 16);
++	return (int32_t)(mixed ^ (challenge * 0xEDu) ^ 0x93FE92CEu);
+ }
+ 
+ bool NetClientConnection::Connect(const std::string& address, const std::string& url, int speed)
+-- 
+2.56.1.windows.2
+
