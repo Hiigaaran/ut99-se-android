@@ -44,6 +44,7 @@ public:
 	int FindObjectReference(const NameString& className, const NameString& objectName, const NameString& group, bool ignoreGroup = false);
 
 	std::string GetExportName(int objref);
+	int GetExportCount() const { return (int)ExportTable.size(); }
 
 	template<class T> Array<T*> GetAllObjects();
 

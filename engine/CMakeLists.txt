@@ -719,6 +719,8 @@ set(SURREALCOMMON_SOURCES
 	SurrealEngine/Net/BitStream.h
 	SurrealEngine/Net/NetPacket.cpp
 	SurrealEngine/Net/NetPacket.h
+	SurrealEngine/Net/NetConnection.cpp
+	SurrealEngine/Net/NetConnection.h
 	SurrealEngine/Net/NetSocket.cpp
 	SurrealEngine/Net/NetSocket.h
 	SurrealEngine/Net/Replication.cpp

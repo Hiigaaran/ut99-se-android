@@ -45,7 +45,8 @@ public class GameActivity extends SDLActivity {
             if (uiScale != null && !uiScale.equals("auto")) Os.setenv("SURREAL_UI_SCALE", uiScale, true);
             else Os.unsetenv("SURREAL_UI_SCALE");
             // Development aid: logs replication data of the player's class (adb only, see docs/multiplayer.md).
-            if (getIntent().getBooleanExtra(EXTRA_NET_DEBUG, false)) Os.setenv("SURREAL_NETDEBUG", "1", true);
+            String netDebug = getIntent().getStringExtra(EXTRA_NET_DEBUG);
+            if (netDebug != null) Os.setenv("SURREAL_NETDEBUG", netDebug, true);
             else Os.unsetenv("SURREAL_NETDEBUG");
         } catch (ErrnoException | java.io.IOException e) {
             Log.e(TAG, "Could not prepare engine environment", e);

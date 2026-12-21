@@ -64,6 +64,9 @@ struct MeshFace;
 
 static constexpr int32_t DONT_SAVE_GAME = -2; // Since -1 might be used as the autosave slot in some UE1 games...
 
+class NetClientConnection;
+class Package;
+
 class Engine : public GameWindowHost
 {
 public:
@@ -88,6 +91,20 @@ public:
 	bool ConfigDirty = false;
 	void LoginPlayer();
 	void NetDebugDumpReplication(UActor* actor);
+	void NetDebugDumpReplication(UClass* cls);
+	static bool IsServerAddress(const std::string& map);
+	bool ConnectToServer(UnrealURL& url);
+	std::string NetObjectName(uint32_t objectIndex);
+	int NetPackageObjectCount(Package* package, int generation);
+
+	struct NetPackageMapEntry
+	{
+		Package* Pkg = nullptr;
+		uint32_t Base = 0;
+		uint32_t Count = 0;
+	};
+	std::unique_ptr<NetClientConnection> netConnection;
+	std::vector<NetPackageMapEntry> netPackageMap;
 	void PossessSavedPlayer();
 
 	UObject* FindObject(NameString name, NameString className);

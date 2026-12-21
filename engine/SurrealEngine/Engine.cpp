@@ -39,6 +39,9 @@
 #include "Packages/Engine/Resources/USound.h"
 #include "Packages/Engine/USurrealClient.h"
 #include "Net/Replication.h"
+#include "Net/NetConnection.h"
+#include <chrono>
+#include <thread>
 #include "Packages/Engine/Subsystems/UGameEngine.h"
 #include "Packages/Engine/Subsystems/USurrealRenderDevice.h"
 #include "Packages/Engine/Subsystems/USurrealAudioDevice.h"
@@ -161,12 +164,28 @@ void Engine::Run()
 	if (!LaunchInfo.noEntryMap)
 		LoadEntryMap();
 
-	if (LaunchInfo.url.empty())
-		LoadMap(GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap")));
-	else
-		LoadMap(UnrealURL(GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap")), LaunchInfo.url));
+	UnrealURL startURL = LaunchInfo.url.empty() ?
+		GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap")) :
+		UnrealURL(GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap")), LaunchInfo.url);
+
+	// A server address instead of a map name joins a network game (work in progress, see docs/multiplayer.md).
+	bool joinedServer = false;
+	if (IsServerAddress(startURL.Map))
+	{
+		joinedServer = ConnectToServer(startURL);
+		if (!joinedServer)
+			startURL = GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap"));
+	}
+
+	LoadMap(startURL);
 
 	LoginPlayer();
+
+	if (joinedServer)
+	{
+		LevelInfo->NetMode() = NM_Client;
+		netConnection->Join();
+	}
 
 	auto objprop = GC::Alloc<UObjectProperty>(NameString(), nullptr, ObjectFlags::NoFlags);
 	auto vecprop = GC::Alloc<UStructProperty>(NameString(), nullptr, ObjectFlags::NoFlags);
@@ -193,6 +212,16 @@ void Engine::Run()
 		float levelElapsed = realTimeElapsed * clamp(LevelInfo->TimeDilation() * currentZoneTimeDilation, 0.0025f, 25.0f);
 
 		TotalTime += realTimeElapsed;
+
+		if (netConnection)
+		{
+			netConnection->Tick(TotalTime);
+			if (netConnection->GetState() == NetClientConnection::State::Failed)
+			{
+				LogMessage("Net: disconnected: " + netConnection->GetError());
+				netConnection.reset();
+			}
+		}
 
 		CollectDestroyedActors(false);
 
@@ -986,6 +1015,16 @@ std::map<std::string, std::string> Engine::CreateTravelInfo(bool transferItems)
 
 // Logs the replicated fields of an actor's class and how their conditions evaluate on this
 // side. Development aid for the network code (SURREAL_NETDEBUG=1).
+void Engine::NetDebugDumpReplication(UClass* cls)
+{
+	NetClassInfo* info = NetClassInfo::Get(cls);
+	for (size_t i = 0; i < info->Records().size(); i++)
+	{
+		const NetRepRecord& rec = info->Records()[i];
+		LogMessage("NetRepC " + cls->Name.ToString() + " " + std::to_string(i) + " " + rec.DeclaringClass->Name.ToString() + "." + rec.Field->Name.ToString() + (rec.ArrayIndex ? "[" + std::to_string(rec.ArrayIndex) + "]" : std::string()) + (rec.IsFunction ? " (function)" : "") + " @" + std::to_string(rec.ConditionOffset));
+	}
+}
+
 void Engine::NetDebugDumpReplication(UActor* actor)
 {
 	NetClassInfo* info = NetClassInfo::Get(actor->Class);
@@ -997,10 +1036,154 @@ void Engine::NetDebugDumpReplication(UActor* actor)
 		if (rec.IsFunction) functions++; else properties++;
 		if (value) active++;
 		LogMessage("NetRep " + std::to_string(i) + " " + rec.DeclaringClass->Name.ToString() + "." + rec.Field->Name.ToString() +
-			(rec.ArrayIndex ? "[" + std::to_string(rec.ArrayIndex) + "]" : std::string()) + (rec.IsFunction ? " (function)" : "") + " = " + (value ? "true" : "false"));
+			(rec.ArrayIndex ? "[" + std::to_string(rec.ArrayIndex) + "]" : std::string()) + (rec.IsFunction ? " (function)" : "") + " = " + (value ? "true" : "false") + " @" + std::to_string(rec.ConditionOffset));
 	}
 	LogMessage("NetRep " + actor->Class->Name.ToString() + ": " + std::to_string(properties) + " properties, " + std::to_string(functions) +
 		" functions, " + std::to_string(active) + " conditions true (Role=" + std::to_string(actor->Role()) + " RemoteRole=" + std::to_string(actor->RemoteRole()) + ")");
+}
+
+bool Engine::IsServerAddress(const std::string& map)
+{
+	// "1.2.3.4", "1.2.3.4:7777", "host.name:7777" or "unreal://..."
+	if (map.rfind("unreal://", 0) == 0)
+		return true;
+	size_t colon = map.find(':');
+	if (colon != std::string::npos)
+		return colon != 1; // not a Windows drive letter
+	bool digitsAndDots = !map.empty();
+	int dots = 0;
+	for (char c : map)
+	{
+		if (c == '.') dots++;
+		else if (c < '0' || c > '9') digitsAndDots = false;
+	}
+	return digitsAndDots && dots == 3;
+}
+
+bool Engine::ConnectToServer(UnrealURL& url)
+{
+	std::string address = url.Map;
+	if (address.rfind("unreal://", 0) == 0)
+		address = address.substr(9);
+	while (!address.empty() && address.back() == '/')
+		address.pop_back();
+
+	std::string name = url.GetOption("Name");
+	if (name.empty())
+		name = packages->GetIniValue("user", "DefaultPlayer", "Name");
+	if (name.empty())
+		name = "Player";
+	std::string playerClass = url.GetOption("Class");
+	if (playerClass.empty())
+		playerClass = packages->GetIniValue("user", "DefaultPlayer", "Class");
+	std::string loginURL = "Index.unr?Name=" + name;
+	if (!playerClass.empty())
+		loginURL += "?Class=" + playerClass;
+	for (const char* option : { "Team", "Skin", "Face", "Voice" })
+	{
+		std::string value = url.GetOption(option);
+		if (value.empty())
+			value = packages->GetIniValue("user", "DefaultPlayer", option);
+		if (!value.empty())
+			loginURL += std::string("?") + option + "=" + value;
+	}
+
+	LogMessage("Net: connecting to " + address);
+	netConnection = std::make_unique<NetClientConnection>();
+	if (!netConnection->Connect(address, loginURL))
+	{
+		LogMessage("Net: " + netConnection->GetError());
+		netConnection.reset();
+		return false;
+	}
+
+	// The map name comes with WELCOME; wait for it here (up to 15 seconds).
+	auto start = std::chrono::steady_clock::now();
+	while (true)
+	{
+		double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+		netConnection->Tick(elapsed);
+		auto state = netConnection->GetState();
+		if (state == NetClientConnection::State::Welcomed)
+			break;
+		if (state == NetClientConnection::State::Failed || elapsed > 15.0)
+		{
+			LogMessage("Net: could not join " + address + ": " + (state == NetClientConnection::State::Failed ? netConnection->GetError() : std::string("timed out")));
+			netConnection.reset();
+			return false;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+
+	// Package map: every package the server uses contributes its exports, in USES order.
+	netPackageMap.clear();
+	uint32_t base = 0;
+	for (const auto& use : netConnection->GetPackageUses())
+	{
+		Package* package = nullptr;
+		try
+		{
+			package = packages->GetPackage(NameString(use.Package));
+		}
+		catch (const std::exception&)
+		{
+		}
+		int count = package ? NetPackageObjectCount(package, use.Generation) : 0;
+		if (!package)
+			LogMessage("Net: missing package " + use.Package + " (" + use.FileName + ")");
+		LogMessage("Net: uses " + use.Package + " gen " + std::to_string(use.Generation) + " exports " + std::to_string(count));
+		netPackageMap.push_back({ package, base, (uint32_t)count });
+		base += count;
+	}
+	netConnection->PackageMapSize = base;
+	LogMessage("Net: welcome to " + netConnection->GetLevel() + ", " + std::to_string(netConnection->GetPackageUses().size()) +
+		" packages, " + std::to_string(base) + " objects in the package map");
+
+	netConnection->OnActorChannelOpened = [this](uint32_t channel, uint32_t objectIndex) {
+		LogMessage("Net: channel " + std::to_string(channel) + " opened for " + NetObjectName(objectIndex));
+	};
+	netConnection->OnActorChannelClosed = [](uint32_t channel) {
+		LogMessage("Net: channel " + std::to_string(channel) + " closed");
+	};
+
+	url.Map = netConnection->GetLevel();
+	return true;
+}
+
+// Number of objects a package had at a generation (the server announces it in USES). Later
+// generations only append exports, so the map stays compatible with older clients.
+int Engine::NetPackageObjectCount(Package* package, int generation)
+{
+	int count = package->GetExportCount();
+	FILE* file = fopen(package->GetPackageFilePath().c_str(), "rb");
+	if (!file)
+		return count;
+	uint8_t header[60];
+	if (fread(header, 1, sizeof(header), file) == sizeof(header))
+	{
+		auto u16 = [&](int pos) { return (int)(header[pos] | (header[pos + 1] << 8)); };
+		auto i32 = [&](int pos) { return (int)(header[pos] | (header[pos + 1] << 8) | (header[pos + 2] << 16) | ((uint32_t)header[pos + 3] << 24)); };
+		int version = u16(4);
+		int generationCount = i32(52);
+		if (version >= 68 && generation > 0 && generation <= generationCount && fseek(file, 56 + (generation - 1) * 8, SEEK_SET) == 0)
+		{
+			uint8_t entry[8];
+			if (fread(entry, 1, 8, file) == 8)
+				count = (int)(entry[0] | (entry[1] << 8) | (entry[2] << 16) | ((uint32_t)entry[3] << 24));
+		}
+	}
+	fclose(file);
+	return count;
+}
+
+std::string Engine::NetObjectName(uint32_t objectIndex)
+{
+	for (const auto& entry : netPackageMap)
+	{
+		if (objectIndex >= entry.Base && objectIndex < entry.Base + entry.Count)
+			return entry.Pkg->GetExportName((int)(objectIndex - entry.Base) + 1);
+	}
+	return "object " + std::to_string(objectIndex);
 }
 
 void Engine::LoginPlayer()
@@ -1057,8 +1240,21 @@ void Engine::LoginPlayer()
 	viewport->Actor()->Player() = viewport;
 	CallEvent(viewport->Actor(), EventName::Possess);
 
-	if (getenv("SURREAL_NETDEBUG"))
+	if (const char* netDebug = getenv("SURREAL_NETDEBUG"))
+	{
 		NetDebugDumpReplication(pawn);
+		// SURREAL_NETDEBUG can also name more classes: "1,Botpack.ShockCore,Engine.Mover"
+		std::string list = netDebug;
+		size_t start = list.find(',');
+		while (start != std::string::npos)
+		{
+			size_t end = list.find(',', start + 1);
+			std::string name = list.substr(start + 1, end == std::string::npos ? std::string::npos : end - start - 1);
+			if (UClass* cls = packages->FindClass(name))
+				NetDebugDumpReplication(cls);
+			start = end;
+		}
+	}
 
 	// Transfer travel actors to the new map
 

@@ -8,7 +8,8 @@ client=None; t0=time.time()
 while time.time()-t0<dur:
     r,_,_=select.select([s,up],[],[],0.5)
     for sock in r:
-        data,addr=sock.recvfrom(65536)
+        try: data,addr=sock.recvfrom(65536)
+        except ConnectionResetError: continue  # ICMP port unreachable after a client quits
         if sock is s:
             client=addr; up.sendto(data, server); d="C>S"
         else:

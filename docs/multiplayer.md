@@ -101,8 +101,51 @@ Hay un intercambio de texto por el canal 0 y después empieza la replicación:
 | desde 4.9 | C→S | Un bunch no fiable de 123 bits por el canal 1, unas 40 veces por segundo. Es la llamada replicada `ServerMove`. |
 | hasta 78 | S→C | Unos 5,6 paquetes por segundo, limitados por `NETSPEED 2600`. Se abren 78 canales de actor: bots, armas, objetos y `PlayerReplicationInfo`. |
 
-Con `CHALLENGE` y `RESPONSE` el servidor valida al cliente. Hay que estudiar cómo se calcula la
-respuesta (ver pendientes).
+### Respuesta al CHALLENGE
+
+El servidor rechaza un `LOGIN` con la respuesta equivocada (`FAILURE CHALLENGE`). La fórmula se
+dedujo como caja negra, a partir de 18 pares. Los pares salieron de dos fuentes:
+
+- sesiones reales entre el cliente y el servidor originales;
+- `tools/net/fakesrv.py`, un servidor falso que le manda al cliente original desafíos elegidos
+  (1, 2, 4, 8, ..., 2^24) y anota lo que contesta.
+
+```
+RESPONSE = int32( rotl32(C, 16) XOR (C * 0xED mod 2^32) XOR 0x93FE92CE )
+```
+
+Esta fórmula coincide con los 18 pares, incluidos los de las sesiones reales.
+`NetClientConnection::ChallengeResponse` la implementa.
+
+Después del `LOGIN` el servidor también manda `DLMGR CLASS=Engine.ChannelDownload PARAMS=Enabled
+COMPRESSION=0`, que indica cómo se hacen las descargas.
+
+### Mapa de paquetes y apertura de canales de actor
+
+- El índice de un objeto recorre los paquetes de `USES` en el orden en que llegan. Cada paquete
+  aporta los exports que tenía en la generación anunciada (`GEN`). Ese número sale de la tabla de
+  generaciones de la cabecera del archivo, no del total actual de exports.
+- En DM-Deck16][ hay 32 paquetes y 35280 objetos.
+- El primer bunch de un canal de actor empieza con un bit en 0 y después `Int(objetos)`:
+  - para un actor creado en el servidor es su **clase** (`Botpack.TMale1`, `Botpack.ShockCore`, ...);
+  - para un actor del mapa es **el actor mismo** (`DM-Deck16][.Mover0`).
+
+### Llamadas replicadas (RPC)
+
+```
+RPC := Índice:Int(registros de la clase)
+       { por parámetro: bool → 1 bit; otro → 1 bit "presente" [valor] }
+```
+
+- Un parámetro ausente vale cero, o el valor por defecto si es `optional`.
+- `int` y `float` ocupan 32 bits. Un `string` va como texto.
+- Índices observados en la clase del jugador (`TMale2`, 206 registros): `ServerMove` = 102,
+  `SetProgressMessage` = 157.
+- En `ServerMove`, el `TimeStamp` es un float que va justo después del índice y su bit de
+  presencia.
+- Hay que corregir la tabla de replicación (`Net/Replication.*`): todavía no da esos números. La
+  distancia entre los dos campos coincide, pero con el orden invertido dentro de `PlayerPawn`.
+  Falta deducir el orden exacto entre clases.
 
 ## Diseño por capas
 
@@ -147,7 +190,7 @@ respuesta (ver pendientes).
   - las condiciones se evalúan con el intérprete de expresiones del motor, con el actor como `Self`;
     `Bytecode::FindExpression` encuentra la expresión en el desplazamiento que guarda cada campo.
   - Para revisarla en el emulador:
-    `adb shell am start -n org.ut99se.android/.GameActivity ... --ez netDebug true`. El log
+    `adb shell am start -n org.ut99se.android/.GameActivity ... --es netDebug "1,Botpack.ShockCore"`. El log
     (`NetRep ...`) lista cada campo replicado del jugador y cómo da su condición.
   - Con `TMale1` en DM-Deck16][ da 98 elementos de propiedad, 108 funciones y ninguna condición sin
     resolver.
@@ -192,9 +235,28 @@ respuesta (ver pendientes).
 5. Juego offline sin cambios después de cada etapa: DM-Deck16][ y la intro de Unreal Gold en el
    AVD.
 
+## Estado del cliente en el motor
+
+- `Net/NetConnection.*`:
+  - numera y confirma paquetes;
+  - reenvía los bunches fiables sin ack después de 1 s;
+  - entrega en orden los bunches fiables de cada canal;
+  - maneja el canal de control: HELLO, CHALLENGE, LOGIN, USES, WELCOME y JOIN.
+- Si la URL de arranque es una dirección (`1.2.3.4`, `host:7777` o `unreal://...`) en lugar de un
+  mapa, `Engine::ConnectToServer` se conecta, espera `WELCOME`, arma el mapa de paquetes y carga el
+  mapa que indica el servidor. Después pone `NetMode = NM_Client` y manda `JOIN`.
+- Prueba desde el emulador contra el servidor dedicado 436 del PC (`--es url 10.0.2.2:7777`):
+  - conecta;
+  - carga DM-Deck16][;
+  - registra cada canal de actor con su clase correcta: `TMale1` (el jugador), `Mover0`,
+    `RocketPack`, `ShockCore`, `UT_ShieldBelt`, etc.
+- Todavía no se crean los actores replicados: el mapa corre su propia partida local. Ese es el
+  siguiente paso, y para darlo falta la tabla de replicación correcta.
+- Se corrigió un error de SurrealEngine: `Package::GetExportName` asignaba sobre una referencia y
+  sobrescribía la tabla de exports.
+
 ## Pendientes conocidos
 
-- Cómo se calcula `RESPONSE` a partir de `CHALLENGE`.
-- Índice de replicación de propiedades y funciones en la red.
+- Índice de replicación de propiedades y funciones en la red (ver "Llamadas replicadas").
 - Cómo se codifican los valores: vectores, rotadores, referencias a objetos y bools.
 - Diferencias de 451 y 469 en el handshake y en el formato.

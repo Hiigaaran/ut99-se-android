@@ -410,13 +410,17 @@ std::string Package::GetExportName(int objref)
 	if (objref <= 0)
 		return "None";
 
-	ExportTableEntry& entry = ExportTable[objref];
-	std::string objname = NameTable[entry.ObjName].Name.ToString();
+	// objref is 1-based like everywhere else. Walk the outers through a pointer: assigning to a
+	// reference here used to overwrite the export table.
+	if (objref > (int)ExportTable.size())
+		return "None";
+	const ExportTableEntry* entry = &ExportTable[objref - 1];
+	std::string objname = NameTable[entry->ObjName].Name.ToString();
 
-	while (entry.ObjOuter != 0)
+	while (entry->ObjOuter > 0 && entry->ObjOuter <= (int)ExportTable.size())
 	{
-		entry = ExportTable[entry.ObjOuter - 1];
-		objname = NameTable[entry.ObjName].Name.ToString() + '.' + objname;
+		entry = &ExportTable[entry->ObjOuter - 1];
+		objname = NameTable[entry->ObjName].Name.ToString() + '.' + objname;
 	}
 
 	objname = Name.ToString() + '.' + objname;
