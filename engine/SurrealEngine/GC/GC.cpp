@@ -71,6 +71,20 @@ void GC::Collect()
 	Sweep();
 }
 
+void GC::Free(const std::vector<GCObject*>& objects)
+{
+	if (objects.empty())
+		return;
+
+	// Sweep frees whatever still has unreferencedFlag set and resets the flag on the rest,
+	// so flag only the objects to free.
+	for (GCAllocation* allocation = allocations; allocation != nullptr; allocation = allocation->allocklistNext)
+		allocation->unreferencedFlag = false;
+	for (GCObject* obj : objects)
+		(((GCAllocation*)obj) - 1)->unreferencedFlag = true;
+	Sweep();
+}
+
 GCStats GC::GetStats()
 {
 	return stats;

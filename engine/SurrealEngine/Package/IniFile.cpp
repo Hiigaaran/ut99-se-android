@@ -306,11 +306,10 @@ void IniFile::UpdateFile(const std::string& filename)
 				size_t left_bracket_pos = key.find('['),
 					   right_bracket_pos = key.find(']');
 
-				int bracket_index = 0;
-
 				if (left_bracket_pos != std::string::npos && right_bracket_pos != std::string::npos && left_bracket_pos < right_bracket_pos)
 				{
-					bracket_index = Convert::to_int32(key.substr(left_bracket_pos, right_bracket_pos - left_bracket_pos + 1));
+					// The file is loaded with "Name[3]" kept as a plain key name (see the loader above),
+					// so look the value up with the same name
 					key_without_brackets = key.substr(0, left_bracket_pos);
 					key_has_brackets = true;
 				}
@@ -339,10 +338,11 @@ void IniFile::UpdateFile(const std::string& filename)
 				}
 
 				// Read and compare the value of the current line
+				// Keys we don't know keep the value from the file
 				if (key_has_brackets)
-					ini_value = current_section->GetValue(key_without_brackets, "", bracket_index);
+					ini_value = current_section->GetValue(key, value_from_file, 0);
 				else
-					ini_value = current_section->GetValue(key, "", occurance_found ? keyOccurrances[found_index].currentIndex : 0);
+					ini_value = current_section->GetValue(key, value_from_file, occurance_found ? keyOccurrances[found_index].currentIndex : 0);
 				
 				// Update the current line if the value differs
 				if (value_from_file != ini_value)

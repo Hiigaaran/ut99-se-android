@@ -1448,6 +1448,7 @@ void NObject::RotRand(std::optional<bool> bRoll, Rotator& ReturnValue)
 void NObject::SaveConfig(UObject* Self)
 {
 	Self->SaveConfig();
+	engine->ConfigDirty = true;
 }
 
 void NObject::SaveConfig_U227k(UObject* Self, std::optional<bool> bNoWriteINI)
@@ -1508,6 +1509,7 @@ void NObject::StartsWith_U227(const std::string& Str, const std::string& SubStr,
 void NObject::StaticSaveConfig(UObject* Class)
 {
 	Class->SaveConfig();
+	engine->ConfigDirty = true;
 }
 
 void NObject::StringToName_U227(const std::string& S, std::optional<bool> bFind, NameString& ReturnValue)

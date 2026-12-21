@@ -88,6 +88,10 @@ public:
 	}
 
 	static void Collect();
+
+	// Frees exactly these objects (and nothing else). The caller must know that nothing refers
+	// to them anymore.
+	static void Free(const std::vector<GCObject*>& objects);
 	static GCStats GetStats();
 	static GCObjectList GetObjects();
 

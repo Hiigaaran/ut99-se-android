@@ -78,6 +78,14 @@ public:
 	void LoadFromSaveFile(const UnrealURL& url);
 	void SaveGameToSlot(int32_t slotNum, const std::string& saveDescription) const;
 	void UnloadMap();
+
+	// Destroyed actors are kept until nothing refers to them, then freed (see CollectDestroyedActors)
+	void ActorDestroyed(UActor* actor);
+	void CollectDestroyedActors(bool force);
+
+	// Set by SaveConfig. On Android the process is usually killed rather than shut down,
+	// so ini files are written while the game runs instead of only on exit.
+	bool ConfigDirty = false;
 	void LoginPlayer();
 	void PossessSavedPlayer();
 
@@ -188,6 +196,14 @@ public:
 	float CalcTimeElapsed();
 
 	UActor* CameraActor = nullptr;
+
+	struct DestroyedActor
+	{
+		UActor* Actor = nullptr;
+		double Time = 0.0;
+	};
+	Array<DestroyedActor> DestroyedActors;
+	double NextDestroyedActorsCollect = 0.0;
 	vec3 CameraLocation = vec3(0.0f);
 	Rotator CameraRotation = Rotator(0,0,0);
 	float CameraFovAngle = 95.0f;

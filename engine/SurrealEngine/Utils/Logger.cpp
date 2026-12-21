@@ -5,6 +5,9 @@
 #include "Utils/File.h"
 #include "VM/Frame.h"
 #include <unordered_set>
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 
 void LogMessage(const std::string& message)
 {
@@ -47,6 +50,12 @@ void Logger::LogMessage(const std::string& message)
 			Log.push_back(std::move(line));
 			if (printLogDebugger)
 				printLogDebugger(Log.back());
+#ifdef __ANDROID__
+			__android_log_print(ANDROID_LOG_INFO, "SurrealEngine", "%s%s%s", Log.back().Source.c_str(), Log.back().Source.empty() ? "" : ": ", text.c_str());
+#endif
+			// Keep a bounded history: a script that logs every frame would otherwise grow it forever
+			if (Log.size() > 20000)
+				Log.pop_front();
 		}
 	}
 	else
@@ -59,6 +68,12 @@ void Logger::LogMessage(const std::string& message)
 			Log.push_back(std::move(line));
 			if (printLogDebugger)
 				printLogDebugger(Log.back());
+#ifdef __ANDROID__
+			__android_log_print(ANDROID_LOG_INFO, "SurrealEngine", "%s%s%s", Log.back().Source.c_str(), Log.back().Source.empty() ? "" : ": ", text.c_str());
+#endif
+			// Keep a bounded history: a script that logs every frame would otherwise grow it forever
+			if (Log.size() > 20000)
+				Log.pop_front();
 		}
 	}
 }

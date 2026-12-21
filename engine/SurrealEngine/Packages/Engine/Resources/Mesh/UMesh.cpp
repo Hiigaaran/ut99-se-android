@@ -1,5 +1,6 @@
 
 #include "Precomp.h"
+#include "Engine.h"
 #include "UMesh.h"
 #include "Package/PackageManager.h"
 #include "Packages/Engine/Resources/Textures/UTexture.h"
@@ -441,7 +442,11 @@ void UMesh::CheckBuffers()
 		}
 	}
 
-	// Precalculate DX blend frames by subtracting the pose frame
+	// Precalculate DX blend frames by subtracting the pose frame.
+	// Only Deus Ex uses blend animations: skipping them halves the memory for every other game
+	// (a UT player model is ~40 MB of expanded frames).
+	if (engine && !engine->LaunchInfo.IsDeusEx())
+		return;
 	Buffers.BlendVertices.reserve(AnimFrames * Buffers.FrameSize);
 	for (int frame = 0; frame < AnimFrames; frame++)
 	{

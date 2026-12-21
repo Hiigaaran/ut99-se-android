@@ -11,6 +11,12 @@
 #include "Packages/Core/UFunction.h"
 #include "Packages/Core/USubsystem.h"
 #include "Packages/Core/Properties/UObjectProperty.h"
+#include "Packages/Core/Properties/UStructProperty.h"
+#include "Packages/Engine/Actors/UDecal.h"
+#include "GC/GC.h"
+#include <unordered_set>
+#include <unordered_map>
+#include <functional>
 #include "Packages/Core/Properties/UStringProperty.h"
 #include "Packages/Core/Properties/UFloatProperty.h"
 #include "Packages/Core/Properties/UIntProperty.h"
@@ -186,6 +192,21 @@ void Engine::Run()
 		float levelElapsed = realTimeElapsed * clamp(LevelInfo->TimeDilation() * currentZoneTimeDilation, 0.0025f, 25.0f);
 
 		TotalTime += realTimeElapsed;
+
+		CollectDestroyedActors(false);
+
+		if (ConfigDirty)
+		{
+			ConfigDirty = false;
+			try
+			{
+				packages->SaveAllIniFiles();
+			}
+			catch (const std::exception& e)
+			{
+				LogMessage(std::string("Could not save the ini files: ") + e.what());
+			}
+		}
 
 		if (EntryLevel && EntryLevel != Level)
 			EntryLevelInfo->TimeSeconds() += entryLevelElapsed;
@@ -693,6 +714,9 @@ void Engine::UnloadMap()
 	DeusExLevelInfo = nullptr;
 	dxRootWindow = nullptr;
 	viewport->Actor() = nullptr;
+
+	// The old level's destroyed actors are left alone, like the rest of the unloaded level
+	DestroyedActors.clear();
 
 	// GC::Collect();
 }
@@ -2420,3 +2444,168 @@ const char* Engine::keynames[256] =
 	/*F8*/ "ExSel", "ErEof", "Play", "Zoom",
 	/*FC*/ "NoName", "PA1", "OEMClear", ""
 };
+
+/////////////////////////////////////////////////////////////////////////////
+
+void Engine::ActorDestroyed(UActor* actor)
+{
+	DestroyedActors.push_back({ actor, TotalTime });
+}
+
+// SurrealEngine does not run its garbage collector during play, so every actor the game spawns
+// (projectiles, effects, decals...) used to stay in memory after it was destroyed: ~3 MB/min in a
+// UT botmatch. This frees destroyed actors the way UE1 cleans them up: references to them from
+// live actors are set to None, and an actor is freed once no other object refers to it.
+//
+// Only enabled for games without dynamic arrays (the scan below does not look inside them).
+void Engine::CollectDestroyedActors(bool force)
+{
+	if (DestroyedActors.empty())
+		return;
+	if (!force && TotalTime < NextDestroyedActorsCollect)
+		return;
+	NextDestroyedActorsCollect = TotalTime + 5.0f;
+
+	bool supported = (LaunchInfo.IsUnrealTournament() && !LaunchInfo.IsUnrealTournament_469()) || (LaunchInfo.IsUnreal1() && !LaunchInfo.IsUnreal1_227());
+	if (!supported)
+	{
+		DestroyedActors.clear();
+		return;
+	}
+
+	// Give scripts and native code that still look at a just destroyed actor a few seconds
+	const double minAge = 3.0;
+	std::unordered_set<UObject*> candidates;
+	for (const DestroyedActor& d : DestroyedActors)
+	{
+		if (TotalTime - d.Time >= minAge)
+			candidates.insert(d.Actor);
+	}
+	if (candidates.empty())
+		return;
+
+	// Object and struct properties of each class, flattened to offsets
+	struct RefSlot
+	{
+		size_t Offset;
+		int Count;
+		size_t Pitch;
+		UStruct* Struct; // nullptr: object reference, else struct to look inside
+	};
+	static std::unordered_map<UStruct*, std::vector<RefSlot>> slotCache;
+	std::function<const std::vector<RefSlot>&(UStruct*)> getSlots = [&](UStruct* type) -> const std::vector<RefSlot>& {
+		auto it = slotCache.find(type);
+		if (it != slotCache.end())
+			return it->second;
+		std::vector<RefSlot> slots;
+		for (UProperty* prop : type->Properties)
+		{
+			if (dynamic_cast<UObjectProperty*>(prop))
+				slots.push_back({ prop->DataOffset.DataOffset, prop->ArrayDimension, prop->ElementPitch(), nullptr });
+			else if (auto sp = dynamic_cast<UStructProperty*>(prop); sp && sp->Struct)
+				slots.push_back({ prop->DataOffset.DataOffset, prop->ArrayDimension, prop->ElementPitch(), sp->Struct });
+		}
+		return slotCache[type] = std::move(slots);
+	};
+
+	std::unordered_set<UObject*> referenced;
+	std::function<void(UStruct*, uint8_t*, bool)> scan = [&](UStruct* type, uint8_t* data, bool clearRefs) {
+		for (const RefSlot& slot : getSlots(type))
+		{
+			for (int i = 0; i < slot.Count; i++)
+			{
+				uint8_t* element = data + slot.Offset + i * slot.Pitch;
+				if (!slot.Struct)
+				{
+					UObject*& ref = *reinterpret_cast<UObject**>(element);
+					if (ref && candidates.count(ref))
+					{
+						if (clearRefs)
+							ref = nullptr;
+						else
+							referenced.insert(ref);
+					}
+				}
+				else
+				{
+					scan(slot.Struct, element, clearRefs);
+				}
+			}
+		}
+	};
+
+	for (GCObject* gcobj : GC::GetObjects())
+	{
+		UObject* obj = dynamic_cast<UObject*>(gcobj);
+		if (!obj || candidates.count(obj) || !obj->PropertyData.Data || !obj->PropertyData.Class)
+			continue;
+
+		// Like UE1: live actors forget destroyed actors. Anything else keeps them alive.
+		UActor* actor = dynamic_cast<UActor*>(obj);
+		bool clearRefs = actor && actor->Index != -1 && !actor->bDeleteMe();
+		scan(obj->PropertyData.Class, static_cast<uint8_t*>(obj->PropertyData.Data), clearRefs);
+	}
+
+	// Native references
+	for (UActor* a : std::initializer_list<UActor*>{ CameraActor, viewport ? static_cast<UActor*>(viewport->Actor()) : nullptr })
+	{
+		if (a && candidates.count(a))
+			referenced.insert(a);
+	}
+
+	std::vector<GCObject*> freeList;
+	for (UObject* obj : candidates)
+	{
+		if (!referenced.count(obj))
+			freeList.push_back(obj);
+	}
+	if (freeList.empty())
+		return;
+
+	std::unordered_set<UObject*> freeSet;
+	for (GCObject* gcobj : freeList)
+		freeSet.insert(static_cast<UObject*>(gcobj));
+	for (ULevel* level : std::initializer_list<ULevel*>{ Level, EntryLevel })
+	{
+		if (!level)
+			continue;
+		for (UActor* a : level->Actors)
+		{
+			if (!a)
+				continue;
+			a->ChildActors.erase(std::remove_if(a->ChildActors.begin(), a->ChildActors.end(), [&](UActor* c) { return freeSet.count(c) != 0; }), a->ChildActors.end());
+			a->BasedActors.erase(std::remove_if(a->BasedActors.begin(), a->BasedActors.end(), [&](UActor* c) { return freeSet.count(c) != 0; }), a->BasedActors.end());
+			auto& lights = a->TouchingLights.List;
+			size_t before = lights.size();
+			lights.erase(std::remove_if(lights.begin(), lights.end(), [&](UActor* l) { return freeSet.count(l) != 0; }), lights.end());
+			if (lights.size() != before)
+				a->TouchingLights.NeedsUpdate = true;
+		}
+	}
+
+	for (GCObject* gcobj : freeList)
+	{
+		UObject* obj = static_cast<UObject*>(gcobj);
+		if (auto decal = dynamic_cast<UDecal*>(obj))
+			decal->DetachDecal();
+		// Scripts can still move or play sounds on an actor after Destroy() (Razor2 calls SetRoll),
+		// which puts it back in native lists. Take it out of them again.
+		if (auto actor = dynamic_cast<UActor*>(obj))
+		{
+			if (Level)
+				Level->Collision.RemoveFromCollision(actor);
+			actor->RemoveFromBspNode();
+			if (audiodev)
+				audiodev->ActorDestroyed(actor);
+		}
+		// Release strings and other property values before the memory goes
+		if (UClass* cls = obj->PropertyData.Class)
+		{
+			for (UProperty* prop : cls->Properties)
+				prop->DestructArray(obj->PropertyData.Ptr(prop));
+		}
+	}
+
+	DestroyedActors.erase(std::remove_if(DestroyedActors.begin(), DestroyedActors.end(), [&](const DestroyedActor& d) { return freeSet.count(d.Actor) != 0; }), DestroyedActors.end());
+	GC::Free(freeList);
+}

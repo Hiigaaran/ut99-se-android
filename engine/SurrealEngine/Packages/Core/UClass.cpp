@@ -401,9 +401,10 @@ void UClass::SaveProperties(PropertyDataBlock* propertyBlock)
 	{
 		if (AnyFlags(prop->PropFlags, PropertyFlags::Config | PropertyFlags::GlobalConfig))
 		{
-			auto ptr = propertyBlock->Ptr(prop);
+			void* arrayPtr = propertyBlock->Ptr(prop);
 			for (int arrayIndex = 0; arrayIndex < prop->ArrayDimension; arrayIndex++)
 			{
+				void* ptr = prop->GetElement(arrayPtr, arrayIndex);
 				NameString name = prop->Name;
 				if (prop->ArrayDimension > 1)
 					name = NameString(name.ToString() + "[" + std::to_string(arrayIndex) + "]");
