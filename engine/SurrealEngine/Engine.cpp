@@ -40,6 +40,7 @@
 #include "Packages/Engine/USurrealClient.h"
 #include "Net/Replication.h"
 #include "Net/NetConnection.h"
+#include "Net/NetClientWorld.h"
 #include <chrono>
 #include <thread>
 #include "Packages/Engine/Subsystems/UGameEngine.h"
@@ -177,15 +178,13 @@ void Engine::Run()
 			startURL = GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap"));
 	}
 
+	NetClientMode = joinedServer;
 	LoadMap(startURL);
 
-	LoginPlayer();
-
 	if (joinedServer)
-	{
-		LevelInfo->NetMode() = NM_Client;
-		netConnection->Join();
-	}
+		StartNetClient();
+	else
+		LoginPlayer();
 
 	auto objprop = GC::Alloc<UObjectProperty>(NameString(), nullptr, ObjectFlags::NoFlags);
 	auto vecprop = GC::Alloc<UStructProperty>(NameString(), nullptr, ObjectFlags::NoFlags);
@@ -220,6 +219,10 @@ void Engine::Run()
 			{
 				LogMessage("Net: disconnected: " + netConnection->GetError());
 				netConnection.reset();
+			}
+			else
+			{
+				UpdateNetClientView();
 			}
 		}
 
@@ -792,7 +795,46 @@ void Engine::LoadMap(const UnrealURL& url, const std::map<std::string, std::stri
 		}
 	}
 
+	if (NetClientMode)
+	{
+		// As a client the server owns the game: keep only the actors that can't be destroyed and
+		// let the server replicate the rest. The roles swap, the server has the authority.
+		LevelInfo->NetMode() = NM_Client;
+		for (UActor*& actor : Level->Actors)
+		{
+			if (actor && actor != LevelInfo && !actor->bStatic() && !actor->bNoDelete())
+			{
+				actor->bDeleteMe() = true;
+				actor = nullptr;
+			}
+		}
+		for (UActor* actor : Level->Actors)
+		{
+			if (actor)
+				std::swap(actor->Role(), actor->RemoteRole());
+		}
+	}
+
 	LinkActorsToLevel();
+
+	if (NetClientMode)
+	{
+		GameInfo = nullptr;
+		LevelInfo->Game() = nullptr;
+		if (!LevelInfo->bBegunPlay())
+		{
+			LevelInfo->TimeSeconds() = 0.0f;
+			LevelInfo->bBegunPlay() = true;
+			LevelInfo->bStartup() = true;
+			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PreBeginPlay); }
+			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::BeginPlay); }
+			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PostBeginPlay); }
+			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::SetInitialState); }
+			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) Level->Actors[i]->InitBase(); }
+			LevelInfo->bStartup() = false;
+		}
+		return;
+	}
 
 	// Find the game info class
 	UClass* gameInfoClass = packages->FindClass(LevelInfo->URL.GetOption("game"));
@@ -1021,7 +1063,26 @@ void Engine::NetDebugDumpReplication(UClass* cls)
 	for (size_t i = 0; i < info->Records().size(); i++)
 	{
 		const NetRepRecord& rec = info->Records()[i];
-		LogMessage("NetRepC " + cls->Name.ToString() + " " + std::to_string(i) + " " + rec.DeclaringClass->Name.ToString() + "." + rec.Field->Name.ToString() + (rec.ArrayIndex ? "[" + std::to_string(rec.ArrayIndex) + "]" : std::string()) + (rec.IsFunction ? " (function)" : "") + " @" + std::to_string(rec.ConditionOffset));
+		auto typeName = [](UProperty* p) {
+			std::string t = p->Class ? p->Class->Name.ToString() : std::string("?");
+			if (auto sp = UObject::TryCast<UStructProperty>(p)) t += ":" + sp->Struct->Name.ToString();
+			if (AnyFlags(p->PropFlags, PropertyFlags::OptionalParm)) t += "?";
+			if (AnyFlags(p->PropFlags, PropertyFlags::CoerceParm)) t += "!";
+			return t;
+		};
+		std::string type;
+		if (auto prop = UObject::TryCast<UProperty>(rec.Field))
+			type = typeName(prop);
+		else if (auto func = UObject::TryCast<UFunction>(rec.Field))
+		{
+			type = std::string(AnyFlags(func->FuncFlags, FunctionFlags::NetReliable) ? "reliable" : "unreliable") + "(";
+			for (UField* f = func->Children; f; f = f->Next)
+				if (auto parm = UObject::TryCast<UProperty>(f))
+					if (AnyFlags(parm->PropFlags, PropertyFlags::Parm) && !AnyFlags(parm->PropFlags, PropertyFlags::ReturnParm))
+						type += parm->Name.ToString() + "=" + typeName(parm) + ",";
+			type += ")";
+		}
+		LogMessage("NetRepC " + cls->Name.ToString() + " " + std::to_string(i) + " " + rec.DeclaringClass->Name.ToString() + "." + rec.Field->Name.ToString() + (rec.ArrayIndex ? "[" + std::to_string(rec.ArrayIndex) + "]" : std::string()) + (rec.IsFunction ? " (function)" : "") + " @" + std::to_string(rec.ConditionOffset) + " " + type);
 	}
 }
 
@@ -1090,7 +1151,10 @@ bool Engine::ConnectToServer(UnrealURL& url)
 
 	LogMessage("Net: connecting to " + address);
 	netConnection = std::make_unique<NetClientConnection>();
-	if (!netConnection->Connect(address, loginURL))
+	// The speed we ask for is also the one the player's script paces its moves by (Player.CurrentNetSpeed).
+	int netSpeed = viewport->ConfiguredInternetSpeed() > 0 ? viewport->ConfiguredInternetSpeed() : 10000;
+	viewport->CurrentNetSpeed() = netSpeed;
+	if (!netConnection->Connect(address, loginURL, netSpeed))
 	{
 		LogMessage("Net: " + netConnection->GetError());
 		netConnection.reset();
@@ -1115,9 +1179,9 @@ bool Engine::ConnectToServer(UnrealURL& url)
 		std::this_thread::sleep_for(std::chrono::milliseconds(5));
 	}
 
-	// Package map: every package the server uses contributes its exports, in USES order.
+	// Package map: every package the server uses contributes its exports and names, in USES order.
 	netPackageMap.clear();
-	uint32_t base = 0;
+	uint32_t objectBase = 0, nameBase = 0;
 	for (const auto& use : netConnection->GetPackageUses())
 	{
 		Package* package = nullptr;
@@ -1128,62 +1192,179 @@ bool Engine::ConnectToServer(UnrealURL& url)
 		catch (const std::exception&)
 		{
 		}
-		int count = package ? NetPackageObjectCount(package, use.Generation) : 0;
-		if (!package)
+		NetPackageMapEntry entry;
+		entry.Pkg = package;
+		entry.Name = use.Package;
+		entry.ObjectBase = objectBase;
+		entry.NameBase = nameBase;
+		if (package)
+			NetPackageCounts(package, use.Generation, entry.ObjectCount, entry.NameCount);
+		else
 			LogMessage("Net: missing package " + use.Package + " (" + use.FileName + ")");
-		LogMessage("Net: uses " + use.Package + " gen " + std::to_string(use.Generation) + " exports " + std::to_string(count));
-		netPackageMap.push_back({ package, base, (uint32_t)count });
-		base += count;
+		objectBase += entry.ObjectCount;
+		nameBase += entry.NameCount;
+		netPackageMap.push_back(entry);
 	}
-	netConnection->PackageMapSize = base;
+	netConnection->PackageMapSize = objectBase;
 	LogMessage("Net: welcome to " + netConnection->GetLevel() + ", " + std::to_string(netConnection->GetPackageUses().size()) +
-		" packages, " + std::to_string(base) + " objects in the package map");
-
-	netConnection->OnActorChannelOpened = [this](uint32_t channel, uint32_t objectIndex) {
-		LogMessage("Net: channel " + std::to_string(channel) + " opened for " + NetObjectName(objectIndex));
-	};
-	netConnection->OnActorChannelClosed = [](uint32_t channel) {
-		LogMessage("Net: channel " + std::to_string(channel) + " closed");
-	};
+		" packages, " + std::to_string(objectBase) + " objects and " + std::to_string(nameBase) + " names in the package map");
 
 	url.Map = netConnection->GetLevel();
 	return true;
 }
 
-// Number of objects a package had at a generation (the server announces it in USES). Later
-// generations only append exports, so the map stays compatible with older clients.
-int Engine::NetPackageObjectCount(Package* package, int generation)
+// Number of objects and names a package had at a generation (the server announces it in USES).
+// Later generations only append exports and names, so the map stays compatible with older clients.
+void Engine::NetPackageCounts(Package* package, int generation, uint32_t& objects, uint32_t& names)
 {
-	int count = package->GetExportCount();
+	objects = (uint32_t)package->GetExportCount();
+	names = (uint32_t)package->GetNameCount();
 	FILE* file = fopen(package->GetPackageFilePath().c_str(), "rb");
 	if (!file)
-		return count;
+		return;
 	uint8_t header[60];
 	if (fread(header, 1, sizeof(header), file) == sizeof(header))
 	{
 		auto u16 = [&](int pos) { return (int)(header[pos] | (header[pos + 1] << 8)); };
-		auto i32 = [&](int pos) { return (int)(header[pos] | (header[pos + 1] << 8) | (header[pos + 2] << 16) | ((uint32_t)header[pos + 3] << 24)); };
+		auto i32 = [&](const uint8_t* p) { return (uint32_t)(p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24)); };
 		int version = u16(4);
-		int generationCount = i32(52);
+		int generationCount = (int)i32(header + 52);
 		if (version >= 68 && generation > 0 && generation <= generationCount && fseek(file, 56 + (generation - 1) * 8, SEEK_SET) == 0)
 		{
 			uint8_t entry[8];
 			if (fread(entry, 1, 8, file) == 8)
-				count = (int)(entry[0] | (entry[1] << 8) | (entry[2] << 16) | ((uint32_t)entry[3] << 24));
+			{
+				objects = i32(entry);
+				names = i32(entry + 4);
+			}
 		}
 	}
 	fclose(file);
-	return count;
 }
 
-std::string Engine::NetObjectName(uint32_t objectIndex)
+// The map is loaded: replicate the server's actors into it and send JOIN.
+void Engine::StartNetClient()
 {
-	for (const auto& entry : netPackageMap)
+	netWorld = std::make_unique<NetClientWorld>(netPackageMap);
+	netConnection->OnActorChannelOpened = [this](uint32_t channel, uint32_t objectIndex) {
+		if (getenv("SURREAL_NETDEBUG"))
+			LogMessage("Net: channel " + std::to_string(channel) + " opened for " + netWorld->ObjectName(objectIndex));
+		netWorld->ChannelOpened(channel, objectIndex);
+	};
+	netConnection->OnActorChannelClosed = [this](uint32_t channel) {
+		netWorld->ChannelClosed(channel);
+	};
+	netConnection->OnActorBunch = [this](uint32_t channel, BitReader& data) {
+		netWorld->ReceiveBunch(channel, data);
+	};
+	netWorld->SendBunch = [this](uint32_t channel, const BitWriter& data, bool reliable) {
+		if (netConnection)
+			netConnection->SendActorBunch(channel, data, reliable);
+	};
+	Frame::RemoteCall = [](UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args) {
+		return engine->netWorld && engine->netWorld->TrySendFunction(func, instance, args);
+	};
+
+	// Until the server sends our pawn, look at the map from a spectator at a player start.
+	UClass* viewClass = packages->FindClass("Engine.Spectator");
+	if (!viewClass)
+		viewClass = packages->FindClass(packages->GetIniValue("system", "URL", "Class"));
+	vec3 location = LevelInfo->Location();
+	Rotator rotation(0, 0, 0);
+	for (UActor* actor : Level->Actors)
 	{
-		if (objectIndex >= entry.Base && objectIndex < entry.Base + entry.Count)
-			return entry.Pkg->GetExportName((int)(objectIndex - entry.Base) + 1);
+		if (actor && actor->IsA("PlayerStart"))
+		{
+			location = actor->Location();
+			rotation = actor->Rotation();
+			break;
+		}
 	}
-	return "object " + std::to_string(objectIndex);
+	UPlayerPawn* pawn = UObject::Cast<UPlayerPawn>(LevelInfo->Spawn(viewClass, nullptr, NameString(), location, rotation));
+	if (!pawn)
+		Exception::Throw("Could not create the view for the network game");
+	pawn->ViewRotation() = rotation;
+	viewport->Actor() = pawn;
+	viewport->Actor()->Player() = viewport;
+	CallEvent(viewport->Actor(), EventName::Possess);
+
+	netConnection->Join();
+}
+
+// Moves the view to our pawn once the server has sent it.
+void Engine::UpdateNetClientView()
+{
+	if (!netWorld)
+		return;
+	UPlayerPawn* pawn = UObject::TryCast<UPlayerPawn>(netWorld->GetLocalPawn());
+
+	// The server starts our player in PlayerRestartState (GameInfo.StartPlayer) and from then on
+	// tells us the state in ClientAdjustPosition, the answer to our moves. Our moves only go out
+	// from a state, so begin in the one it replicated.
+	static UPlayerPawn* startedPawn = nullptr;
+	if (pawn && pawn != startedPawn && !pawn->bDeleteMe() && !pawn->PlayerReStartState().IsNone())
+	{
+		startedPawn = pawn;
+		pawn->GotoState(pawn->PlayerReStartState(), {});
+		LogMessage("Net: our player starts in " + pawn->PlayerReStartState().ToString());
+	}
+
+	const char* netDebugValue = getenv("SURREAL_NETDEBUG");
+	if (pawn && netDebugValue && strstr(netDebugValue, "face"))
+	{
+		// Debugging aid: keep the view on the nearest other pawn.
+		UPawn* nearest = nullptr;
+		float best = 1e9f;
+		for (UActor* a : Level->Actors)
+		{
+			UPawn* other = UObject::TryCast<UPawn>(a);
+			if (!other || other == pawn || other->bDeleteMe() || other->bHidden())
+				continue;
+			float d = length(other->Location() - pawn->Location());
+			if (d < best) { best = d; nearest = other; }
+		}
+		if (nearest)
+		{
+			vec3 dir = nearest->Location() - pawn->Location();
+			pawn->ViewRotation().Yaw = (int)(std::atan2(dir.y, dir.x) * 32768.0f / 3.14159265f) & 0xffff;
+			pawn->ViewRotation().Pitch = 0;
+		}
+	}
+
+	if (netDebugValue)
+	{
+		static float nextReport = 0.0f;
+		if (pawn && TotalTime > nextReport)
+		{
+			nextReport = (float)TotalTime + 2.0f;
+			const vec3& l = pawn->Location();
+			LogMessage("Net: pawn state " + pawn->GetStateName().ToString() + " at " + std::to_string((int)l.x) + "," + std::to_string((int)l.y) + "," + std::to_string((int)l.z) +
+				" yaw " + std::to_string(pawn->Rotation().Yaw) + " physics " + std::to_string((int)pawn->Physics()) + ", sent " + netWorld->SentSummary());
+			for (UActor* a : Level->Actors)
+			{
+				UPawn* other = UObject::TryCast<UPawn>(a);
+				if (!other || other == pawn || other->bDeleteMe())
+					continue;
+				const vec3& o = other->Location();
+				LogMessage("Net:   " + other->Name.ToString() + " at " + std::to_string((int)o.x) + "," + std::to_string((int)o.y) + "," + std::to_string((int)o.z) +
+					" state " + other->GetStateName().ToString() + " mesh " + (other->Mesh() ? other->Mesh()->Name.ToString() : std::string("None")) +
+					" draw " + std::to_string((int)other->DrawType()) + " hidden " + std::to_string((int)other->bHidden()) + " role " + std::to_string((int)other->Role()) +
+					" anim " + other->AnimSequence().ToString() + " frame " + std::to_string(other->AnimFrame()));
+			}
+		}
+	}
+	if (!pawn || pawn->bDeleteMe() || viewport->Actor() == pawn)
+		return;
+
+	UPlayerPawn* old = viewport->Actor();
+	viewport->Actor() = pawn;
+	pawn->Player() = viewport;
+	if (old)
+	{
+		old->Player() = nullptr;
+		old->Destroy();
+	}
+	LogMessage("Net: viewing through " + pawn->Name.ToString());
 }
 
 void Engine::LoginPlayer()

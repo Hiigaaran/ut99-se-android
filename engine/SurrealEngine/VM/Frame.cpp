@@ -308,6 +308,8 @@ std::string Frame::GetCallstack()
 	return result;
 }
 
+bool (*Frame::RemoteCall)(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args) = nullptr;
+
 ExpressionValue Frame::Call(UFunction* func, UObject* instance, const ArrayView<ExpressionValue>& args)
 {
 	if (!instance)
@@ -320,6 +322,11 @@ ExpressionValue Frame::Call(UFunction* func, UObject* instance, const ArrayView<
 	TraceCall(func, instance, args);
 
 	if (!instance->IsEventEnabled(func->Name))
+	{
+		return ExpressionValue::NothingValue();
+	}
+
+	if (RemoteCall && RemoteCall(func, instance, args))
 	{
 		return ExpressionValue::NothingValue();
 	}

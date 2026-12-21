@@ -12,10 +12,10 @@ class UActor;
 
 // Replication data of a class, built from the replication blocks compiled into its script.
 //
-// Every replicated property element and replicated function gets a RepIndex. Indices are
-// assigned walking the class hierarchy from the root (Object) down and, within a class, in
-// field declaration order. This is what goes on the wire to name a property or a function in
-// an actor bunch. (To verify against captures in stage 2, see docs/multiplayer.md.)
+// Every replicated property and replicated function gets a RepIndex, the number that names it
+// in an actor bunch. Walking the class hierarchy from the root down, each class adds its own
+// replicated fields sorted by their position in its package's export table. A static array is
+// one record (the element index is sent with the value). See docs/multiplayer.md.
 struct NetRepRecord
 {
 	UField* Field = nullptr;       // UProperty or UFunction

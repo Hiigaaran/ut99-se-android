@@ -7,7 +7,18 @@
 #include "Packages/Engine/Resources/Level/ULevel.h"
 #include "Packages/Core/UClass.h"
 #include "Packages/Core/UFunction.h"
+#include "Engine.h"
 #include <unordered_map>
+
+// On a network client, actors that only simulate (Role SimulatedProxy or less) run the events
+// declared simulated; the server runs the rest.
+static bool SkipOnNetClient(UObject* context, UFunction* func)
+{
+	if (!engine || !engine->NetClientMode || AnyFlags(func->FuncFlags, FunctionFlags::Simulated))
+		return false;
+	UActor* actor = UObject::TryCast<UActor>(context);
+	return actor && actor->Role() < ROLE_AutonomousProxy;
+}
 
 NameString ToNameString(EventName name)
 {
@@ -77,7 +88,7 @@ ExpressionValue CallEvent(UObject* Context, EventName eventname, Array<Expressio
 	}
 
 	UFunction* func = FindEventFunction(Context, ToNameString(eventname));
-	if (func)
+	if (func && !SkipOnNetClient(Context, func))
 		return Frame::Call(func, Context, { args.data(), args.size() });
 	else
 		return ExpressionValue::NothingValue();
@@ -95,7 +106,7 @@ ExpressionValue CallEvent(UObject* Context, const NameString& name, Array<Expres
 	}
 
 	UFunction* func = FindEventFunction(Context, name);
-	if (func)
+	if (func && !SkipOnNetClient(Context, func))
 		return Frame::Call(func, Context, { args.data(), args.size() });
 	else
 		return ExpressionValue::NothingValue();

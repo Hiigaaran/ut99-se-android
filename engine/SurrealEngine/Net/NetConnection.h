@@ -43,6 +43,9 @@ public:
 
 	void Join();
 
+	// Queues a bunch of data for an actor channel the server opened.
+	void SendActorBunch(uint32_t channel, const BitWriter& data, bool reliable);
+
 	State GetState() const { return state; }
 	const std::string& GetError() const { return error; }
 	const std::string& GetLevel() const { return welcomeLevel; }

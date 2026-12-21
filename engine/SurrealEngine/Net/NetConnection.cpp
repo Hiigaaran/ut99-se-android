@@ -77,6 +77,21 @@ void NetClientConnection::SendControl(const std::vector<std::string>& messages, 
 	QueueReliable(std::move(bunch));
 }
 
+void NetClientConnection::SendActorBunch(uint32_t channel, const BitWriter& data, bool reliable)
+{
+	if (state != State::Joined && state != State::Welcomed)
+		return;
+	NetBunch bunch;
+	bunch.ChIndex = channel;
+	bunch.ChType = ChType_Actor;
+	bunch.bReliable = reliable;
+	bunch.Data = data;
+	if (reliable)
+		QueueReliable(std::move(bunch));
+	else
+		sendQueue.push_back(std::move(bunch));
+}
+
 void NetClientConnection::QueueReliable(NetBunch bunch)
 {
 	ChannelState& ch = channels[bunch.ChIndex];

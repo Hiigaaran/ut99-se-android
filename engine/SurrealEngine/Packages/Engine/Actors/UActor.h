@@ -381,6 +381,7 @@ public:
 
 	UActor* Spawn(UClass* SpawnClass, std::optional<UActor*> SpawnOwner, std::optional<NameString> SpawnTag, std::optional<vec3> SpawnLocation, std::optional<Rotator> SpawnRotation);
 	bool Destroy();
+	bool CanRunStateCode();
 	void InitBase();
 
 	void SetBase(UActor* newBase, bool sendBaseChangeEvent);

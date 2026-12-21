@@ -11,6 +11,7 @@
 #include <memory>
 #include <map>
 #include <set>
+#include <algorithm>
 #include <string>
 
 NetClassInfo* NetClassInfo::Get(UClass* cls)
@@ -27,6 +28,9 @@ NetClassInfo* NetClassInfo::Get(UClass* cls)
 
 void NetClassInfo::Build(UClass* cls)
 {
+	// Each class adds its own replicated fields after those of its base class, sorted by their
+	// position in the export table of the package (which is how UT 436 numbers them on the wire).
+	// A static array is a single record; the element index travels with the value.
 	std::map<std::string, int> functionByName; // lower case names
 	std::vector<UStruct*> chain;
 	for (UStruct* s = cls; s; s = s->BaseStruct)
@@ -38,22 +42,13 @@ void NetClassInfo::Build(UClass* cls)
 		if (!declaring)
 			continue;
 
+		std::vector<UField*> fields;
 		for (UField* field = declaring->Children; field; field = field->Next)
 		{
 			if (UProperty* prop = UObject::TryCast<UProperty>(field))
 			{
-				if (!AnyFlags(prop->PropFlags, PropertyFlags::Net))
-					continue;
-				firstIndex[prop] = (int)records.size();
-				for (int i = 0; i < prop->ArrayDimension; i++)
-				{
-					NetRepRecord rec;
-					rec.Field = prop;
-					rec.DeclaringClass = declaring;
-					rec.ConditionOffset = prop->ReplicationOffset;
-					rec.ArrayIndex = i;
-					records.push_back(rec);
-				}
+				if (AnyFlags(prop->PropFlags, PropertyFlags::Net))
+					fields.push_back(prop);
 			}
 			else if (UFunction* func = UObject::TryCast<UFunction>(field))
 			{
@@ -69,15 +64,31 @@ void NetClassInfo::Build(UClass* cls)
 					firstIndex[func] = inherited->second;
 					continue;
 				}
+				fields.push_back(func);
+			}
+		}
+
+		std::stable_sort(fields.begin(), fields.end(), [](UField* a, UField* b) { return a->exportIndex < b->exportIndex; });
+
+		for (UField* field : fields)
+		{
+			NetRepRecord rec;
+			rec.Field = field;
+			rec.DeclaringClass = declaring;
+			firstIndex[field] = (int)records.size();
+			if (UFunction* func = UObject::TryCast<UFunction>(field))
+			{
+				std::string key = func->Name.ToString();
+				for (char& c : key) c = (char)tolower((unsigned char)c);
 				functionByName[key] = (int)records.size();
-				firstIndex[func] = (int)records.size();
-				NetRepRecord rec;
-				rec.Field = func;
-				rec.DeclaringClass = declaring;
 				rec.ConditionOffset = func->ReplicationOffset;
 				rec.IsFunction = true;
-				records.push_back(rec);
 			}
+			else
+			{
+				rec.ConditionOffset = static_cast<UProperty*>(field)->ReplicationOffset;
+			}
+			records.push_back(rec);
 		}
 	}
 }

@@ -45,6 +45,7 @@ public:
 
 	std::string GetExportName(int objref);
 	int GetExportCount() const { return (int)ExportTable.size(); }
+	int GetNameCount() const { return (int)NameTable.size(); }
 
 	template<class T> Array<T*> GetAllObjects();
 

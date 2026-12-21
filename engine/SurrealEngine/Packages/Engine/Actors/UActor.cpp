@@ -200,7 +200,7 @@ void UActor::Tick(float elapsed)
 				StateFrame->SetLatentState(LatentRunState::Continue);
 		}
 
-		if (Role() >= ROLE_SimulatedProxy && StateFrame->GetLatentState() == LatentRunState::Continue)
+		if (Role() >= ROLE_SimulatedProxy && StateFrame->GetLatentState() == LatentRunState::Continue && CanRunStateCode())
 		{
 			StateFrame->Tick();
 		}
@@ -463,4 +463,13 @@ float UActor::AIGetLightLevel(const vec3& Location)
 	// Unused by script
 	LogUnimplemented("Actor.AIGetLightLevel");
 	return 1.0f;
+}
+
+// On a network client the state code of an actor that only simulates runs if the state is simulated.
+bool UActor::CanRunStateCode()
+{
+	if (!engine->NetClientMode || Role() >= ROLE_AutonomousProxy || !StateFrame)
+		return true;
+	UState* state = UObject::TryCast<UState>(StateFrame->GetFunc());
+	return state && AnyFlags(state->StateFlags, ScriptStateFlags::Simulated);
 }
