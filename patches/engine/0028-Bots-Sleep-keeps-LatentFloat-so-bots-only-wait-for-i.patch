@@ -1,0 +1,67 @@
+From a18c054d103d77dd336f4752dfd9e9176537e6eb Mon Sep 17 00:00:00 2001
+From: Hiigaaran <7771808+Hiigaaran@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 02:08:26 -0300
+Subject: [PATCH] Bots: Sleep keeps LatentFloat, so bots only wait for items
+ about to respawn
+
+Sleep() counted down an engine-side timer and never wrote LatentFloat, the
+time left that UnrealScript reads. UT's bots wait by an item only when it
+respawns within 5 seconds (markedItem.LatentFloat < 5); with LatentFloat
+always 0 they waited by every item that was not back yet, up to a minute.
+
+DTBots now takes the local player out of the game (health 0, bIsPlayer
+false): SurrealEngine ignores ?SpectatorOnly=1 and the bots kept shooting
+the hidden, invulnerable player, which skewed the combat numbers.
+
+DM-Turbine, seconds stuck: 28% before, 11% after (original 3%).
+DM-Deck16][: 25% before, 19% after (original 6%).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ SurrealEngine/Native/NActor.cpp                 | 1 +
+ SurrealEngine/Native/NPawn.cpp                  | 1 +
+ SurrealEngine/Packages/Engine/Actors/UActor.cpp | 4 ++++
+ 3 files changed, 6 insertions(+)
+
+diff --git a/SurrealEngine/Native/NActor.cpp b/SurrealEngine/Native/NActor.cpp
+index da53c60..7c6f96e 100644
+--- a/SurrealEngine/Native/NActor.cpp
++++ b/SurrealEngine/Native/NActor.cpp
+@@ -657,6 +657,7 @@ void NActor::Sleep(UObject* Self, float Seconds)
+ {
+ 	UActor* SelfActor = UObject::Cast<UActor>(Self);
+ 	SelfActor->SleepTimeLeft = Seconds;
++	SelfActor->LatentFloat() = Seconds; // Scripts read the time left (e.g. Bot: when an item respawns)
+ 	if (Self->StateFrame)
+ 		Self->StateFrame->SetLatentState(LatentRunState::Sleep);
+ }
+diff --git a/SurrealEngine/Native/NPawn.cpp b/SurrealEngine/Native/NPawn.cpp
+index 62f26ed..a2f9173 100644
+--- a/SurrealEngine/Native/NPawn.cpp
++++ b/SurrealEngine/Native/NPawn.cpp
+@@ -243,6 +243,7 @@ void NPawn::StopWaiting(UObject* Self)
+ {
+ 	UPawn* SelfPawn = UObject::Cast<UPawn>(Self);
+ 	SelfPawn->SleepTimeLeft = 0.0f;
++	SelfPawn->LatentFloat() = 0.0f;
+ }
+ 
+ void NPawn::StrafeFacing(UObject* Self, const vec3& NewDestination, UObject* NewTarget)
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor.cpp b/SurrealEngine/Packages/Engine/Actors/UActor.cpp
+index e08e127..2d23655 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/UActor.cpp
+@@ -198,6 +198,10 @@ void UActor::Tick(float elapsed)
+ 		if (latentState == LatentRunState::Sleep)
+ 		{
+ 			SleepTimeLeft = std::max(SleepTimeLeft - elapsed, 0.0f);
++			// LatentFloat is the script-visible time left of Sleep(). UT's bots read it on the item
++			// an InventorySpot marks (a pickup sleeps until it respawns) and camp there only for the
++			// last 5 seconds. It stayed 0, so a bot waited by every item that was not back yet.
++			LatentFloat() = SleepTimeLeft;
+ 			if (SleepTimeLeft == 0.0f)
+ 				StateFrame->SetLatentState(LatentRunState::Continue);
+ 		}
+-- 
+2.56.1.windows.2
+
