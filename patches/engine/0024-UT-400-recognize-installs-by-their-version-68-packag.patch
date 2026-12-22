@@ -1,0 +1,164 @@
+From ad5f654bd14af03343b61e7c84d7024bc18eafa8 Mon Sep 17 00:00:00 2001
+From: Hiigaaran <7771808+Hiigaaran@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 21:50:08 -0300
+Subject: [PATCH] UT 400: recognize installs by their version 68 packages,
+ native index check
+
+- Engine: an unknown UnrealTournament.exe/ut-bin with Botpack.u and a
+  version 68 Core.u is UT 400 (no SHA1 of its executable is known).
+- Native functions: when a package numbers a native differently from the
+  engine's table, log it and call the handler by name.
+- Network: say VER=400 with UT 400 data (432+ servers answer UPGRADE).
+- Launcher: "paquetes v68 (UT 400)", server filter for 400 servers.
+- docs/v400.md: what changes for 400, tests and where the data can come from.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ SurrealEngine/Net/NetConnection.cpp |  6 +++++-
+ SurrealEngine/UE1GameDatabase.cpp   | 28 ++++++++++++++++++++++++++++
+ SurrealEngine/VM/NativeFunc.cpp     | 22 ++++++++++++++++++++++
+ SurrealEngine/VM/NativeFunc.h       |  6 ++++++
+ 4 files changed, 61 insertions(+), 1 deletion(-)
+
+diff --git a/SurrealEngine/Net/NetConnection.cpp b/SurrealEngine/Net/NetConnection.cpp
+index 9873a57..19dd374 100644
+--- a/SurrealEngine/Net/NetConnection.cpp
++++ b/SurrealEngine/Net/NetConnection.cpp
+@@ -1,4 +1,6 @@
++#include "Precomp.h"
+ #include "NetConnection.h"
++#include "Engine.h"
+ 
+ #include <cstdio>
+ #include <cstdlib>
+@@ -31,7 +33,9 @@ bool NetClientConnection::Connect(const std::string& address, const std::string&
+ 	loginURL = url;
+ 	netSpeed = speed;
+ 	state = State::Connecting;
+-	SendControl({ "HELLO REVISION=0 MINVER=400 VER=436" }, true);
++	// A UT 400 install has UT 400 packages, so it says so: a 432+ server answers UPGRADE.
++	// 436 is what this client speaks for everything else (469 servers accept it too).
++	SendControl({ std::string("HELLO REVISION=0 MINVER=400 VER=") + (engine && engine->LaunchInfo.IsUnrealTournament() && engine->LaunchInfo.gameVersion == 400 ? "400" : "436") }, true);
+ 	return true;
+ }
+ 
+diff --git a/SurrealEngine/UE1GameDatabase.cpp b/SurrealEngine/UE1GameDatabase.cpp
+index bf6912e..027d137 100644
+--- a/SurrealEngine/UE1GameDatabase.cpp
++++ b/SurrealEngine/UE1GameDatabase.cpp
+@@ -3,6 +3,27 @@
+ #include "UE1GameDatabase.h"
+ #include "Utils/SHA1Sum.h"
+ #include <iostream>
++#include <fstream>
++
++// File version of a UE1 package (uint32 tag 0x9E2A83C1, then uint16 version), or -1.
++static int ReadPackageFileVersion(const fs::path& path)
++{
++	std::ifstream file(path, std::ios::binary);
++	unsigned char header[6] = {};
++	if (!file.read(reinterpret_cast<char*>(header), sizeof(header)))
++		return -1;
++	uint32_t tag = header[0] | (header[1] << 8) | (header[2] << 16) | ((uint32_t)header[3] << 24);
++	if (tag != 0x9E2A83C1)
++		return -1;
++	return header[4] | (header[5] << 8);
++}
++
++// No executable SHA1 is known for UT 400 (the 1999 CD release). Its packages are the only ones
++// with Botpack.u at package version 68: every patch from 432 on saves version 69.
++static bool IsUT400Folder(const fs::path& systemPath)
++{
++	return fs::exists(systemPath / "Botpack.u") && ReadPackageFileVersion(systemPath / "Core.u") == 68;
++}
+ 
+ std::pair<KnownUE1Games, std::string> FindUE1GameInPath(const std::string& ue1_game_root_folder_path)
+ {
+@@ -31,7 +52,14 @@ std::pair<KnownUE1Games, std::string> FindUE1GameInPath(const std::string& ue1_g
+ 		const auto it = !sha1sum64.empty() ? SHA1Database.find(sha1sum64) : SHA1Database.find(sha1sum);
+ 		
+ 		if (it == SHA1Database.end())
++		{
++			if ((executable_name == "UnrealTournament.exe" || executable_name.rfind("ut-bin", 0) == 0) && IsUT400Folder(UE1GameSystemPath))
++			{
++				std::cout << "Unknown " << executable_name << " with version 68 packages: Unreal Tournament 400" << std::endl;
++				return std::make_pair(KnownUE1Games::UT99_400, executable_name);
++			}
+ 			return std::make_pair(KnownUE1Games::UE1_GAME_NOT_FOUND, "");
++		}
+ 
+ 		// Hack: Tactical-Ops has a version that contains the exact same UTv469d executable. Handle that here
+ 		if (it->second == KnownUE1Games::UT99_469d && executable_name == "TacticalOps.exe")
+diff --git a/SurrealEngine/VM/NativeFunc.cpp b/SurrealEngine/VM/NativeFunc.cpp
+index 8ebb7b4..73e83b8 100644
+--- a/SurrealEngine/VM/NativeFunc.cpp
++++ b/SurrealEngine/VM/NativeFunc.cpp
+@@ -2,12 +2,15 @@
+ #include "Precomp.h"
+ #include "NativeFunc.h"
+ #include "Packages/Core/UFunction.h"
++#include "Utils/Logger.h"
+ 
+ Array<UFunction*> NativeFunctions::FuncByIndex;
+ Array<NativeFuncHandler> NativeFunctions::NativeByIndex;
+ std::map<std::pair<NameString, NameString>, NativeFuncHandler> NativeFunctions::NativeByName;
+ Array<LatentRunState> NativeFunctions::LatentActionByIndex;
+ std::map<LatentRunState, int> NativeFunctions::IndexForLatentAction;
++Array<std::pair<NameString, NameString>> NativeFunctions::NameByIndex;
++std::map<std::pair<NameString, NameString>, NativeFuncHandler> NativeFunctions::IndexedByName;
+ 
+ void NativeFunctions::RegisterHandler(const NameString& className, const NameString& funcName, int nativeIndex, NativeFuncHandler handler)
+ {
+@@ -24,6 +27,10 @@ void NativeFunctions::RegisterHandler(const NameString& className, const NameStr
+ 				+ ", which was already assigned to a different native function.");
+ 
+ 		NativeByIndex[nativeIndex] = handler;
++
++		if (NameByIndex.size() <= (size_t)nativeIndex) NameByIndex.resize((size_t)nativeIndex + 1);
++		NameByIndex[nativeIndex] = { className, funcName };
++		IndexedByName[{ funcName, className }] = handler;
+ 	}
+ 	else
+ 	{
+@@ -48,6 +55,21 @@ void NativeFunctions::RegisterNativeFunc(UFunction* func)
+ 				+ ", which was already assigned to a different native function.");
+ 
+ 		FuncByIndex[nativeIndex] = func;
++
++		// The package gives this function a native index that the engine registered for another
++		// function: call the handler registered under this function's own name instead.
++		if ((size_t)nativeIndex < NameByIndex.size() && !NameByIndex[nativeIndex].second.IsNone() && NameByIndex[nativeIndex].second != func->Name)
++		{
++			auto it = IndexedByName.find({ func->Name, func->NativeStruct->Name });
++			LogMessage("Native index " + std::to_string(nativeIndex) + " is " + UObject::GetUClassFullName(func).ToString() +
++				" in this game, the engine has " + NameByIndex[nativeIndex].first.ToString() + "." + NameByIndex[nativeIndex].second.ToString() +
++				(it != IndexedByName.end() ? " (calling it by name)" : " (no handler for it)"));
++			if (it != IndexedByName.end())
++			{
++				NativeByName[{ func->Name, func->NativeStruct->Name }] = it->second;
++				func->NativeFuncIndex = 0;
++			}
++		}
+ 	}
+ }
+ 
+diff --git a/SurrealEngine/VM/NativeFunc.h b/SurrealEngine/VM/NativeFunc.h
+index 08ce9f0..e034fa5 100644
+--- a/SurrealEngine/VM/NativeFunc.h
++++ b/SurrealEngine/VM/NativeFunc.h
+@@ -19,6 +19,12 @@ public:
+ 	static Array<LatentRunState> LatentActionByIndex;
+ 	static std::map<LatentRunState, int> IndexForLatentAction;
+ 
++	// Which class and function the engine registered for each native index, and their handlers by
++	// name. Used to check the indices a game's packages use against the engine's table (UT 400 is
++	// the case this was written for: its packages could number some natives differently).
++	static Array<std::pair<NameString, NameString>> NameByIndex;
++	static std::map<std::pair<NameString, NameString>, NativeFuncHandler> IndexedByName;
++
+ 	static void RegisterHandler(const NameString& className, const NameString& funcName, int nativeIndex, NativeFuncHandler handler);
+ 	static void RegisterNativeFunc(UFunction* func);
+ };
+-- 
+2.56.1.windows.2
+
