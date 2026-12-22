@@ -19,6 +19,12 @@ public:
 	static Array<LatentRunState> LatentActionByIndex;
 	static std::map<LatentRunState, int> IndexForLatentAction;
 
+	// Which class and function the engine registered for each native index, and their handlers by
+	// name. Used to check the indices a game's packages use against the engine's table (UT 400 is
+	// the case this was written for: its packages could number some natives differently).
+	static Array<std::pair<NameString, NameString>> NameByIndex;
+	static std::map<std::pair<NameString, NameString>, NativeFuncHandler> IndexedByName;
+
 	static void RegisterHandler(const NameString& className, const NameString& funcName, int nativeIndex, NativeFuncHandler handler);
 	static void RegisterNativeFunc(UFunction* func);
 };

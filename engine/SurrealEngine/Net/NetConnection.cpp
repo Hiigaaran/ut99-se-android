@@ -1,4 +1,6 @@
+#include "Precomp.h"
 #include "NetConnection.h"
+#include "Engine.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -31,7 +33,9 @@ bool NetClientConnection::Connect(const std::string& address, const std::string&
 	loginURL = url;
 	netSpeed = speed;
 	state = State::Connecting;
-	SendControl({ "HELLO REVISION=0 MINVER=400 VER=436" }, true);
+	// A UT 400 install has UT 400 packages, so it says so: a 432+ server answers UPGRADE.
+	// 436 is what this client speaks for everything else (469 servers accept it too).
+	SendControl({ std::string("HELLO REVISION=0 MINVER=400 VER=") + (engine && engine->LaunchInfo.IsUnrealTournament() && engine->LaunchInfo.gameVersion == 400 ? "400" : "436") }, true);
 	return true;
 }
 

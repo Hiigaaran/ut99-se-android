@@ -47,6 +47,14 @@ public final class GameInstall {
         return isPlayable() && title.startsWith("Unreal Tournament");
     }
 
+    /**
+     * UT 400 (the 1999 CD release): the only UT whose packages are version 68. SurrealEngine
+     * recognizes it from that too, since no SHA1 of its executable is known.
+     */
+    public boolean isUT400() {
+        return title.startsWith("Unreal Tournament") && packageVersion == 68;
+    }
+
     public String describe() {
         StringBuilder sb = new StringBuilder();
         sb.append(title);
@@ -67,7 +75,8 @@ public final class GameInstall {
     /** Rough family hint from the Core.u package file version, for display only. */
     static String versionHint(String title, int version) {
         if (title.startsWith("Unreal Tournament")) {
-            if (version <= 68) return "UT 400 o anterior";
+            if (version == 68) return "UT 400";
+            if (version < 68) return "anterior a UT 400";
             return "UT 432 o superior";
         }
         if (title.startsWith("Unreal")) {

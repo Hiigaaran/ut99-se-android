@@ -42,10 +42,14 @@ final class LanBrowser {
             return host + ":" + port;
         }
 
-        /** Versions this client has been tested with: 432 to 436 and 469. */
-        boolean compatible() {
+        /**
+         * Versions this client has been tested with: 432 to 436 and 469. A UT 400 install has
+         * UT 400 packages, which only a 400 server shares.
+         */
+        boolean compatible(boolean ut400) {
             int v = 0;
             for (int i = 0; i < version.length() && Character.isDigit(version.charAt(i)); i++) v = v * 10 + (version.charAt(i) - '0');
+            if (ut400) return v == 400;
             return (v >= 432 && v <= 436) || v == 469;
         }
     }

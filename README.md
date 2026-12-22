@@ -39,6 +39,8 @@ Unreal Gold.
     conexión, con una pantalla de avance, y quedan en `Cache/`;
   - cuando el servidor cambia de mapa, el juego se reconecta y carga el siguiente.
 - **Juegos.** Unreal Tournament (paquetes v432 o superior, probado con 436) y Unreal Gold (225–227).
+  UT 400 (CD original de 1999) se reconoce por sus paquetes v68; sin probar todavía con datos 400 reales
+  (ver [docs/v400.md](docs/v400.md)).
   Se pueden instalar los dos a la vez.
 - **Importar datos.** Desde una carpeta o un ZIP con el selector de archivos de Android. También se
   puede copiar la carpeta del juego a `Android/data/org.ut99se.android/files/games`.
@@ -103,7 +105,7 @@ La memoria venía de dos lados:
 
 1. APK funcional validado con pruebas visuales y de ejecución (en curso).
 2. Multijugador (en curso: servidores 436 y 469; falta 451).
-3. Soporte de UT99 v400 y posteriores.
+3. Soporte de UT99 v400 (en curso: detección y red listas; falta probar con datos 400 reales).
 
 ## Instalar
 
