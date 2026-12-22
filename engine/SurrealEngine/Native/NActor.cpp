@@ -657,6 +657,7 @@ void NActor::Sleep(UObject* Self, float Seconds)
 {
 	UActor* SelfActor = UObject::Cast<UActor>(Self);
 	SelfActor->SleepTimeLeft = Seconds;
+	SelfActor->LatentFloat() = Seconds; // Scripts read the time left (e.g. Bot: when an item respawns)
 	if (Self->StateFrame)
 		Self->StateFrame->SetLatentState(LatentRunState::Sleep);
 }

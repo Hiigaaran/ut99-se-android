@@ -198,6 +198,10 @@ void UActor::Tick(float elapsed)
 		if (latentState == LatentRunState::Sleep)
 		{
 			SleepTimeLeft = std::max(SleepTimeLeft - elapsed, 0.0f);
+			// LatentFloat is the script-visible time left of Sleep(). UT's bots read it on the item
+			// an InventorySpot marks (a pickup sleeps until it respawns) and camp there only for the
+			// last 5 seconds. It stayed 0, so a bot waited by every item that was not back yet.
+			LatentFloat() = SleepTimeLeft;
 			if (SleepTimeLeft == 0.0f)
 				StateFrame->SetLatentState(LatentRunState::Continue);
 		}

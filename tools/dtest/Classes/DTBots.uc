@@ -74,7 +74,29 @@ function Tick(float DeltaTime)
 			P.bHidden = true;
 			P.Visibility = 0;
 			P.ReducedDamageType = 'All';
+			// Bots ignore pawns with no health (SetEnemy) and only hunt players (bIsPlayer)
+			P.Health = 0;
+			P.bIsPlayer = false;
 		}
+
+	// The local player (Android) is out of the game: bots must not chase or shoot it
+	for ( P = Level.PawnList; P != None; P = P.NextPawn )
+	{
+		B = Bot(P);
+		if ( B == None )
+			continue;
+		if ( PlayerPawn(B.Enemy) != None )
+		{
+			B.Enemy = None;
+			if ( B.OldEnemy == None || PlayerPawn(B.OldEnemy) != None )
+				B.OldEnemy = None;
+			B.Target = None;
+		}
+		if ( PlayerPawn(B.OldEnemy) != None )
+			B.OldEnemy = None;
+		if ( PlayerPawn(B.Target) != None )
+			B.Target = None;
+	}
 
 	if ( !bStarted )
 	{
@@ -150,7 +172,7 @@ function Tick(float DeltaTime)
 				Where = Where$" target="$B.MoveTarget.Name$" dist="$int(VSize(B.MoveTarget.Location - B.Location))$" dz="$int(B.MoveTarget.Location.Z - B.Location.Z)$" reach="$B.actorReachable(B.MoveTarget)$" fast="$FastTrace(B.MoveTarget.Location, B.Location);
 			Where = Where$" vel="$int(VSize(B.Velocity))$" acc="$int(VSize(B.Acceleration))$" dest="$int(VSize(B.Destination - B.Location))$" special="$B.SpecialGoal$" "$B.MoveTimer;
 			if ( B.Enemy != None )
-				Where = Where$" enemy";
+				Where = Where$" enemy edist="$int(VSize(B.Enemy.Location - B.Location))$" los="$B.LineOfSightTo(B.Enemy)$" ehp="$B.Enemy.Health$" wpn="$B.Weapon$" fire="$B.bFire$B.bAltFire$" anim="$B.AnimSequence$" target="$B.Target;
 			Log("DTBOTS stuck "$B.PlayerReplicationInfo.PlayerName$" at="$int(B.Location.X)$","$int(B.Location.Y)$","$int(B.Location.Z)$" "$Where$" phys="$B.Physics);
 		}
 		for ( k = 0; k < 3; k++ )

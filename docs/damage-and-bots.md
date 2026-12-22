@@ -94,6 +94,30 @@ igual en el UT 436 del PC (servidor dedicado local) y en SurrealEngine (AVD, con
 | DM-Turbine | segundos atascado sin enemigo | 1,5 % | 53 % (solo con la corrección 1 y 2) | 25 % |
 | DM-Turbine | ítems recogidos en 4 min | 230 | 132 (solo con la corrección 1 y 2) | 238 |
 
+4. **El tiempo que falta para que reaparezca un ítem siempre valía 0.** `Sleep()` llevaba la cuenta
+   en una variable interna del motor y nunca escribía `LatentFloat`, que es lo que lee UnrealScript.
+   Un ítem recogido «duerme» hasta reaparecer, y los bots de UT esperan junto a él solo si faltan
+   menos de 5 segundos (`markedItem.LatentFloat < 5`). Como valía 0, esperaban junto a todo ítem que
+   no hubiera vuelto, hasta un minuto. Ahora `LatentFloat` lleva el tiempo que le queda al `Sleep`.
+
+### Medición después del arreglo 4
+
+La versión anterior de la prueba dejaba al jugador del emulador oculto pero visible para los bots
+(SurrealEngine ignora `?SpectatorOnly=1`), y los bots se quedaban disparándole. Ahora `DTBots` lo saca
+de juego (salud 0, `bIsPlayer` falso). Estas cifras son con la prueba corregida:
+
+| Mapa | Medida | UT original (PC) | Arreglos 1 a 3 | Arreglos 1 a 4 |
+|---|---|---|---|---|
+| DM-Deck16][ | segundos atascado (todo) | 6 % | 25 % | 19 % |
+| DM-Deck16][ | segundos atascado sin enemigo | 3 % | 23 % | 13 % |
+| DM-Deck16][ | distancia recorrida (u/s por bot) | 239 | 169 | 176 |
+| DM-Turbine | segundos atascado (todo) | 3 % | 28 % (prueba anterior) | 11 % |
+| DM-Turbine | segundos atascado sin enemigo | 1,5 % | 25 % (prueba anterior) | 13 % |
+| DM-Turbine | distancia recorrida (u/s por bot) | 200 | 119 (prueba anterior) | 160 |
+
+Probé también reescribir `PickWallAdjust` (saltar o rodear al chocar con una pared), pero empeoró la
+medición: un bot quedaba trabado contra la geometría. Lo descarté.
+
 ### Pendiente
 
 Mejoró mucho, pero todavía no está a la par del original. Lo que queda está sobre todo en el combate
@@ -102,4 +126,7 @@ y en la física de movimiento, no en las rutas:
 - **Bots colgados «cayendo».** Quedan en `PHYS_Falling` con velocidad casi cero, apoyados en un borde
   sin aterrizar. Se vio en los estados `Retreating` y `FallingState`.
 - **Bots que retroceden contra una pared.** Siguen con aceleración, pero su velocidad es cero.
-- **Menos muertes que en el original.** En 4 minutos hubo 7 a 11 muertes, contra 24 en el PC.
+- **Menos muertes que en el original.** En 4 minutos hubo 6 a 12 muertes, contra 24 en el PC. Los bots
+  pelean menos, así que falta revisar cómo se ven y cómo apuntan.
+- **Bots trabados contra la geometría.** En algunos puntos un bot acelera y no se mueve, y
+  `PickWallAdjust` no lo saca de ahí.
