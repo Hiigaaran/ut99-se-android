@@ -1,0 +1,471 @@
+From 22ba6eea3b21461b6590a177d442e0ef9225e87a Mon Sep 17 00:00:00 2001
+From: Hiigaaran <7771808+Hiigaaran@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 05:28:16 -0300
+Subject: [PATCH] Bots: fix getting stuck on walls, in the air, on ramps and in
+ water
+
+Engine fixes found with the DTBots test against the original UT 436:
+
+- Actors spawned while the level starts (mutators from InitGame) got
+  PreBeginPlay..SetInitialState twice: at Spawn and again in the start-up
+  loops. They now get them once (Deus Ex keeps the second call).
+- MoveTo, MoveToward, StrafeTo and StrafeFacing aim the acceleration at
+  their target as they start. The previous move's acceleration stayed one
+  more physics step, so a bot pushing a wall hit it again, HitWall set
+  MoveTimer to -1 and every new move ended before changing direction.
+- Falling: slide along the crease when blocked by a second wall, and air
+  control no longer pushes up. Bots hung in inside corners and under
+  ceilings with zero velocity.
+- SetLocation updates the actor's zone (and sends ZoneChange).
+- Swimming: only step up out of the water onto a ledge that can be walked
+  onto, keep bots at the surface until they reach a wall, and stop the
+  swim reach test at the surface. Bots bobbed in the slime of DM-Deck16][
+  until it killed them.
+- Walking: when no floor is found below, look again from a step higher.
+  Walking up a ramp leaves the pawn slightly inside it, and bots "lost"
+  the floor there and fell.
+
+DM-Deck16][, seconds stuck: 16-25% before, 5-7% after (original 2-6%).
+Distance per bot: 215-219 u/s (original 216-250).
+
+DTBots now also logs damage between bots, slime deaths and water exits.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ SurrealEngine/Engine.cpp                      | 28 ++++---
+ .../Packages/Engine/Actors/Pawn/UPawn.h       |  2 +
+ .../Actors/Pawn/UPawn_ReachSwimming.cpp       | 27 ++++++-
+ .../Engine/Actors/Pawn/UPawn_Tick.cpp         | 28 +++++++
+ .../Packages/Engine/Actors/UActor.cpp         |  1 +
+ SurrealEngine/Packages/Engine/Actors/UActor.h |  2 +
+ .../Packages/Engine/Actors/UActor_Phys.cpp    | 15 ++++
+ .../Engine/Actors/UActor_PhysFalling.cpp      | 30 ++++++++
+ .../Engine/Actors/UActor_PhysSwimming.cpp     | 75 +++++++++++++++++--
+ .../Engine/Actors/UActor_PhysWalking.cpp      | 16 ++++
+ 10 files changed, 206 insertions(+), 18 deletions(-)
+
+diff --git a/SurrealEngine/Engine.cpp b/SurrealEngine/Engine.cpp
+index 90c6996..ae16e32 100644
+--- a/SurrealEngine/Engine.cpp
++++ b/SurrealEngine/Engine.cpp
+@@ -787,6 +787,13 @@ void Engine::UnloadMap()
+ 	// GC::Collect();
+ }
+ 
++// Whether the level start-up loops must send BeginPlay and the other start-up events to
++// this actor. One spawned after bBegunPlay was set already got them from Spawn.
++static bool NeedsBeginPlay(UActor* actor)
++{
++	return !actor->BegunPlayAtSpawn || engine->LaunchInfo.IsDeusEx();
++}
++
+ void Engine::LoadMap(const UnrealURL& url, const std::map<std::string, std::string>& travelInfo)
+ {
+ 	ClientTravelInfo.URL.Clear();
+@@ -859,10 +866,10 @@ void Engine::LoadMap(const UnrealURL& url, const std::map<std::string, std::stri
+ 			LevelInfo->TimeSeconds() = 0.0f;
+ 			LevelInfo->bBegunPlay() = true;
+ 			LevelInfo->bStartup() = true;
+-			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PreBeginPlay); }
+-			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::BeginPlay); }
+-			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PostBeginPlay); }
+-			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::SetInitialState); }
++			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i] && NeedsBeginPlay(Level->Actors[i])) CallEvent(Level->Actors[i], EventName::PreBeginPlay); }
++			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i] && NeedsBeginPlay(Level->Actors[i])) CallEvent(Level->Actors[i], EventName::BeginPlay); }
++			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i] && NeedsBeginPlay(Level->Actors[i])) CallEvent(Level->Actors[i], EventName::PostBeginPlay); }
++			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i] && NeedsBeginPlay(Level->Actors[i])) CallEvent(Level->Actors[i], EventName::SetInitialState); }
+ 			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) Level->Actors[i]->InitBase(); }
+ 			LevelInfo->bStartup() = false;
+ 		}
+@@ -909,12 +916,15 @@ void Engine::LoadMap(const UnrealURL& url, const std::map<std::string, std::stri
+ 			Exception::Throw("InitGame failed: " + error);
+ 
+ 		// Note: the events may spawn actors. We can't use iterators here.
+-		// Spawned objects must be initialized twice.
++		// An actor spawned meanwhile (InitGame spawns the mutators, PostBeginPlay may spawn more)
++		// already got these events from Spawn, and UT sends them only once: a mutator that
++		// registers itself in PostBeginPlay would otherwise be in its list twice.
++		// Deus Ex still gets them twice:
+ 		// DX breaks if SetInitialState isn't called a second time on the spawned inventory after DeusExCarcass.PostBeginPlay finishes.
+-		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PreBeginPlay); }
+-		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::BeginPlay); }
+-		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PostBeginPlay); }
+-		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::SetInitialState); }
++		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i] && NeedsBeginPlay(Level->Actors[i])) CallEvent(Level->Actors[i], EventName::PreBeginPlay); }
++		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i] && NeedsBeginPlay(Level->Actors[i])) CallEvent(Level->Actors[i], EventName::BeginPlay); }
++		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i] && NeedsBeginPlay(Level->Actors[i])) CallEvent(Level->Actors[i], EventName::PostBeginPlay); }
++		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i] && NeedsBeginPlay(Level->Actors[i])) CallEvent(Level->Actors[i], EventName::SetInitialState); }
+ 
+ 		if (engine->LaunchInfo.IsDeusEx())
+ 		{
+diff --git a/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn.h b/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn.h
+index 87f4e64..f13430d 100644
+--- a/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn.h
++++ b/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn.h
+@@ -35,6 +35,8 @@ public:
+ 
+ 	bool TickRotateTo(const vec3& target);
+ 	bool TickMoveTo(const vec3& target);
++	bool AimMoveAcceleration(const vec3& target);
++	void StartMoveAcceleration(const vec3& target);
+ 
+ 	// Returns true if any of the several points of other is visible (origin, top, bottom)
+ 	// ignoreDistance is a Deus Ex only parameter, it is always false on Unreal.
+diff --git a/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_ReachSwimming.cpp b/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_ReachSwimming.cpp
+index 98b0c87..a915006 100644
+--- a/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_ReachSwimming.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_ReachSwimming.cpp
+@@ -8,7 +8,11 @@
+ 
+ bool UPawn::ReachableSwimming(UActor* anActor)
+ {
+-	// To do: take zone changes into account?
++	// The test swims straight at the goal, but only through water. Where it would come out
++	// (at the surface), the goal counts as reached only if it is low enough to get onto by
++	// jumping out of the water. Without this a swimmer "reached" anything it could see from the
++	// water, even 250 units up in the air: a bot in the slime of DM-Deck16][ was sent to a path
++	// node on the walkway above it and stayed under it, pushing up, until the slime killed it.
+ 
+ 	vec3 oldLocation = Location();
+ 	bool reached = false;
+@@ -22,6 +26,27 @@ bool UPawn::ReachableSwimming(UActor* anActor)
+ 			break;
+ 		}
+ 
++		if (IsWaterAt(Location()) && !IsWaterAt(Location() + moveDelta))
++		{
++			float inside = 0.0f, outside = 1.0f;
++			for (int i = 0; i < 10; i++)
++			{
++				float mid = (inside + outside) * 0.5f;
++				if (IsWaterAt(Location() + moveDelta * mid))
++					inside = mid;
++				else
++					outside = mid;
++			}
++			if (moveDelta.z > 0.0f && length(moveDelta * inside) < 2.0f)
++			{
++				// At the surface: jump out to the goal, or give up
++				vec3 surface = Location() + moveDelta * inside;
++				reached = bCanWalk() && anActor->Location().z < surface.z + CollisionHeight() + MaxStepHeight();
++				break;
++			}
++			moveDelta *= inside;
++		}
++
+ 		CollisionHit hit = TryMove(moveDelta, true);
+ 		vec3 actuallyMoved = moveDelta * hit.Fraction;
+ 		Location() += actuallyMoved;
+diff --git a/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Tick.cpp b/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Tick.cpp
+index 85d6930..25d4116 100644
+--- a/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Tick.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Tick.cpp
+@@ -242,7 +242,31 @@ bool UPawn::TickMoveTo(const vec3& target)
+ {
+ 	if (MoveTimer() <= 0.0f)
+ 		return true;
++	return AimMoveAcceleration(target);
++}
+ 
++// At the start of a move: aim the acceleration at the target, or stop pushing if the pawn
++// stands right on it (a wall adjustment can ask for a move to where the pawn already is).
++void UPawn::StartMoveAcceleration(const vec3& target)
++{
++	vec3 delta = target - Location();
++	if (Physics() == PHYS_Walking)
++		delta.z = 0.0f;
++	if (dot(delta, delta) < 1.0f)
++		Acceleration() = vec3(0.0f);
++	else
++		AimMoveAcceleration(target);
++}
++
++// Points Acceleration at the target of a latent move. Returns true if the pawn is already there.
++//
++// The move functions (MoveTo, MoveToward, StrafeTo, StrafeFacing) call it as they start the move,
++// not only on the next tick. Otherwise the acceleration of the previous move stayed for one more
++// physics step: a bot pushing into a wall hit it again, HitWall set MoveTimer to -1, and the new
++// move ended before it ever changed the acceleration. The bot stayed against the wall for good,
++// trying its 1-unit wall adjustments, with every new move aborted the same way.
++bool UPawn::AimMoveAcceleration(const vec3& target)
++{
+ 	if (Physics() == PHYS_Walking)
+ 	{
+ 		vec2 delta = target.xy() - Location().xy();
+@@ -275,6 +299,7 @@ void UPawn::MoveTo(const vec3& newDestination, float speed)
+ 	Destination() = newDestination;
+ 	Focus() = newDestination;
+ 	SetMoveDuration(newDestination - Location());
++	StartMoveAcceleration(newDestination);
+ 	if (StateFrame)
+ 		StateFrame->SetLatentState(LatentRunState::MoveTo);
+ }
+@@ -293,6 +318,7 @@ void UPawn::MoveToward(UActor* newTarget, float speed)
+ 		MoveTimer() = 1.0f;
+ 	else
+ 		SetMoveDuration(newTarget->Location() - Location());
++	StartMoveAcceleration(newTarget->Location());
+ 	if (StateFrame)
+ 		StateFrame->SetLatentState(LatentRunState::MoveToward);
+ }
+@@ -306,6 +332,7 @@ void UPawn::StrafeFacing(const vec3& newDestination, UActor* newTarget)
+ 	if (engine->LaunchInfo.ue1Version > 219)
+ 		FaceTarget() = newTarget;
+ 	SetMoveDuration(newDestination - Location());
++	StartMoveAcceleration(newDestination);
+ 	if (StateFrame)
+ 		StateFrame->SetLatentState(LatentRunState::StrafeFacing);
+ }
+@@ -318,6 +345,7 @@ void UPawn::StrafeTo(const vec3& newDestination, const vec3& newFocus)
+ 	Destination() = newDestination;
+ 	Focus() = newFocus;
+ 	SetMoveDuration(newDestination - Location());
++	StartMoveAcceleration(newDestination);
+ 	if (StateFrame)
+ 		StateFrame->SetLatentState(LatentRunState::StrafeTo);
+ }
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor.cpp b/SurrealEngine/Packages/Engine/Actors/UActor.cpp
+index 2d23655..50dc447 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/UActor.cpp
+@@ -66,6 +66,7 @@ UActor* UActor::Spawn(UClass* SpawnClass, std::optional<UActor*> SpawnOwner, std
+ 
+ 	if (Level()->bBegunPlay())
+ 	{
++		actor->BegunPlayAtSpawn = true;
+ 		CallEvent(actor, EventName::Spawned);
+ 		CallEvent(actor, EventName::PreBeginPlay);
+ 		CallEvent(actor, EventName::BeginPlay);
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor.h b/SurrealEngine/Packages/Engine/Actors/UActor.h
+index fbcbfef..adb8774 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor.h
++++ b/SurrealEngine/Packages/Engine/Actors/UActor.h
+@@ -404,6 +404,7 @@ public:
+ 	void TickWalking(float elapsed);
+ 	void TickFalling(float elapsed);
+ 	void TickSwimming(float elapsed);
++	bool IsWaterAt(const vec3& point);
+ 	void TickFlying(float elapsed);
+ 	void TickProjectile(float elapsed);
+ 	void TickRolling(float elapsed);
+@@ -619,6 +620,7 @@ public:
+ 	int LastDrawFrame = -1;
+ 
+ 	float SleepTimeLeft = 0.0f;
++	bool BegunPlayAtSpawn = false; // Spawn already sent it PreBeginPlay..SetInitialState
+ 	vec3 gravityVector;
+ 
+ 	// Index in level Actors array
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor_Phys.cpp b/SurrealEngine/Packages/Engine/Actors/UActor_Phys.cpp
+index bdcb07a..354410a 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor_Phys.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/UActor_Phys.cpp
+@@ -63,6 +63,21 @@ bool UActor::SetLocation(const vec3& newLocation)
+ 	Location() = result.second;
+ 	XLevel()->Collision.AddToCollision(this);
+ 
++	// The actor is in the zone of its new location now, as after a move. Only TryMove updated
++	// Region, so an actor put somewhere with SetLocation (a teleport, a respawn) kept its old
++	// zone, and got no ZoneChange, until it moved again.
++	// Before play begins it only takes the zone; the start-up events are still to come.
++	if (Level()->bBegunPlay())
++	{
++		UpdateActorZone();
++		if (bDeleteMe())
++			return true;
++	}
++	else
++	{
++		Region() = FindRegion();
++	}
++
+ 	if (Level()->bBegunPlay())
+ 	{
+ 		// Send touch notifications for anything at the new location
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor_PhysFalling.cpp b/SurrealEngine/Packages/Engine/Actors/UActor_PhysFalling.cpp
+index 967106a..197b005 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor_PhysFalling.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/UActor_PhysFalling.cpp
+@@ -50,6 +50,11 @@ void UActor::TickFalling(float elapsed)
+ 
+ 	float fluidFactor = 1.0f - fluidFriction * elapsed;
+ 	vec3 accelVector = acceleration * 1.5f;
++	// Air control only steers. A bot moving toward a point above it got an acceleration with an
++	// upward part (MoveTo/MoveToward aim it in 3D when not walking), which pushed it up against
++	// gravity: it rose into a ceiling and hung there.
++	if (pawn)
++		accelVector.z = 0.0f;
+ 	vec3 gravityVector = gravityScale * zone->ZoneGravity();
+ 
+ 	vec3 oldVelocity = velocity;
+@@ -107,6 +112,7 @@ void UActor::TickFalling(float elapsed)
+ 				if (hit.Normal.z < 0.7071f)
+ 				{
+ 					// We hit a slope. Try to follow it.
++					vec3 wallNormal = hit.Normal;
+ 					vec3 alignedDelta = (moveDelta - hit.Normal * dot(moveDelta, hit.Normal)) * (1.0f - hit.Fraction);
+ 					if (dot(moveDelta, alignedDelta) >= 0.0f) // Don't end up going backwards
+ 					{
+@@ -116,6 +122,30 @@ void UActor::TickFalling(float elapsed)
+ 							PhysLanded(hit.Actor, hit.Normal);
+ 							return;
+ 						}
++
++						// Blocked by a second wall: move along the crease where both walls meet.
++						// A pawn falling into an inside corner hit one wall, slid into the other and
++						// stopped there. Its velocity was then recomputed from a displacement of 0, so
++						// gravity never built up and it hung in the corner for good (even the kick
++						// UT's bots give themselves when stuck in the air was lost the same way).
++						if (hit.Fraction < 1.0f)
++						{
++							vec3 crease = cross(wallNormal, hit.Normal);
++							if (dot(crease, crease) > 0.0001f)
++							{
++								crease = normalize(crease);
++								vec3 creaseDelta = crease * dot(alignedDelta * (1.0f - hit.Fraction), crease);
++								if (dot(creaseDelta, creaseDelta) > 0.0001f)
++								{
++									hit = TryMove(creaseDelta);
++									if (hit.Fraction < 1.0f && hit.Normal.z > 0.7071f)
++									{
++										PhysLanded(hit.Actor, hit.Normal);
++										return;
++									}
++								}
++							}
++						}
+ 					}
+ 
+ 					// adjust velocity along the slope
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor_PhysSwimming.cpp b/SurrealEngine/Packages/Engine/Actors/UActor_PhysSwimming.cpp
+index a3b0ef8..663e49c 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor_PhysSwimming.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/UActor_PhysSwimming.cpp
+@@ -10,6 +10,12 @@
+ #include "Packages/Engine/Resources/Level/UModel.h"
+ #include "Engine.h"
+ 
++bool UActor::IsWaterAt(const vec3& point)
++{
++	PointRegion region = XLevel()->Model->FindRegion(point, Level());
++	return region.Zone && region.Zone->bWaterZone();
++}
++
+ void UActor::TickSwimming(float elapsed)
+ {
+ 	// Only pawns can swim!
+@@ -48,6 +54,26 @@ void UActor::TickSwimming(float elapsed)
+ 
+ 			vec3 moveDelta = vel * timeLeft;
+ 
++			// A bot swims along the surface instead of popping out of the water. It only leaves
++			// the water against a wall (see below), where UT's script makes it jump out
++			// (ZoneChange and CheckWaterJump). Rising out anywhere set it falling back in, over
++			// and over, until it got to the edge; in the slime of DM-Deck16][ that killed it.
++			if (!player && moveDelta.z > 0.0f && Region().Zone->bWaterZone() && !IsWaterAt(Location() + moveDelta))
++			{
++				float inside = 0.0f, outside = 1.0f;
++				for (int i = 0; i < 8; i++)
++				{
++					float mid = (inside + outside) * 0.5f;
++					if (IsWaterAt(Location() + vec3(moveDelta.x, moveDelta.y, moveDelta.z * mid)))
++						inside = mid;
++					else
++						outside = mid;
++				}
++				moveDelta.z *= inside;
++				vel.z = 0.0f;
++				Velocity().z = 0.0f;
++			}
++
+ 			CollisionHit hit = TryMove(moveDelta);
+ 			timeLeft -= timeLeft * hit.Fraction;
+ 			moveDelta = vel * timeLeft;
+@@ -72,16 +98,49 @@ void UActor::TickSwimming(float elapsed)
+ 					// We hit a wall
+ 					FireHitWall(hit);
+ 
+-					TryMove(stepUpDelta);
+-					if (!Region().Zone->bWaterZone())
++					// Step out of the water onto a ledge, if one no higher than a step is there.
++					// Test it first: stepping up changes the zone (ZoneChange runs) even when the
++					// ledge is too high to get onto. At the surface by a high ledge that put the
++					// pawn half out of the water, too high for UT's own jump out (CheckWaterJump
++					// finds no wall ahead there), and set it falling back in: bots bobbed there
++					// until the slime of DM-Deck16][ killed them.
++					bool canStepOut = false;
+ 					{
+-						TryMove(moveDelta);
+-						bJustTeleported() = true;
+-						if (Physics() == PHYS_Swimming)
+-							SetPhysics(PHYS_Falling);
+-						break;
++						TraceFlags flags;
++						flags.world = true;
++						flags.movers = true;
++						vec3 extents(CollisionRadius(), CollisionRadius(), CollisionHeight());
++						vec3 from = Location();
++						CollisionHit up = XLevel()->Collision.TraceFirstHit(from, from + stepUpDelta, this, extents, flags);
++						vec3 upPos = from + stepUpDelta * up.Fraction;
++						CollisionHit fwd = XLevel()->Collision.TraceFirstHit(upPos, upPos + moveDelta, this, extents, flags);
++						canStepOut = up.Fraction > 0.5f && fwd.Fraction > 0.0f;
++					}
++					if (canStepOut)
++					{
++						TryMove(stepUpDelta);
++						if (!Region().Zone->bWaterZone())
++						{
++							TryMove(moveDelta);
++							bJustTeleported() = true;
++							if (Physics() == PHYS_Swimming)
++								SetPhysics(PHYS_Falling);
++							break;
++						}
++						TryMove(-stepUpDelta);
++					}
++					else if (!player && pawn->Acceleration().z > 0.0f && Region().Zone->bWaterZone())
++					{
++						// Against a wall, going up: rise through the surface. The zone change
++						// lets the script jump out of the water if the wall can be climbed.
++						vec3 surfaceUp(0.0f, 0.0f, 4.0f);
++						if (!IsWaterAt(Location() + surfaceUp))
++						{
++							TryMove(surfaceUp);
++							if (ShouldAbortMovementTick(PHYS_Swimming))
++								break;
++						}
+ 					}
+-					TryMove(-stepUpDelta);
+ 
+ 					//removed the second scaling, that caused the "exiting the water is difficult" bug
+ 					//it appears to not fix it completely, but it helps
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor_PhysWalking.cpp b/SurrealEngine/Packages/Engine/Actors/UActor_PhysWalking.cpp
+index 8833e11..0391a92 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor_PhysWalking.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/UActor_PhysWalking.cpp
+@@ -18,6 +18,22 @@ bool UActor::ShouldAbortJumping(UPawn* pawn, vec3 oldPosition, vec3 stepDownDelt
+ 		return false;
+ 	}
+ 
++	// No floor below. The pawn may be a little inside a ramp it walks up, since it moves
++	// horizontally: a test that starts inside the floor does not find it. Look again from a step
++	// higher before letting it fall. Bots walking up the ramp by the slime pool of DM-Deck16][
++	// "lost" the floor there and fell into the slime.
++	{
++		vec3 up = stepDownDelta * (-1.0f / stepDownDeltaFactor);
++		vec3 before = Location();
++		CollisionHit upHit = TryMove(up);
++		if (upHit.Fraction > 0.0f)
++		{
++			if (TryStepToGround(stepDownDelta) && Location().z >= before.z - 1.0f)
++				return false;
++			TryMove(before - Location());
++		}
++	}
++
+ 	if (pawn->bCanJump())
+ 	{
+ 		CallEvent(this, EventName::MayFall);
+-- 
+2.56.1.windows.2
+
