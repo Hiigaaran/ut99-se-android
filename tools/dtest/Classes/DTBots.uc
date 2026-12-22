@@ -19,6 +19,10 @@ var vector OldLoc[64];
 var Bot Bots[16];
 var float Traveled;
 var bool bStarted;
+var Bot TrkBot[16];
+var float TrkFall[16];
+var int TrkLines[16];
+var int TrkTotal;
 
 function PostBeginPlay()
 {
@@ -299,6 +303,78 @@ function int SlotOf(Bot B)
 	return -1;
 }
 
+
+function ProbePickup(Bot B)
+{
+	local Inventory Inv;
+	local Pawn P;
+	local bool bTouching;
+
+	Inv = Inventory(B.MoveTarget);
+	if ( Inv == None || VSize(Inv.Location - B.Location) > 60 )
+		return;
+	foreach Inv.TouchingActors(class'Pawn', P)
+		if ( P == B )
+			bTouching = true;
+	Log("DTBOTS pickprobe "$B.PlayerReplicationInfo.PlayerName$" item="$Inv.Name$" st="$Inv.GetStateName()$" iat="$int(Inv.Location.X)$","$int(Inv.Location.Y)$","$int(Inv.Location.Z)$" ir="$Inv.CollisionRadius$" ih="$Inv.CollisionHeight$" coll="$Inv.bCollideActors$" bat="$int(B.Location.X)$","$int(B.Location.Y)$","$int(B.Location.Z)$" touching="$bTouching$" phys="$B.Physics$" bst="$B.GetStateName()$" desire="$Inv.BotDesireability(B)$" sleeptouch="$Inv.bSleepTouch$" have="$HaveInfo(B, Inv));
+}
+
+function string HaveInfo(Bot B, Inventory Inv)
+{
+	local Inventory Own;
+
+	Own = B.FindInventoryType(Inv.Class);
+	if ( Own == None && Ammo(Inv) != None )
+		Own = B.FindInventoryType(Ammo(Inv).ParentAmmo);
+	if ( Own == None )
+		return "none";
+	if ( Ammo(Own) != None )
+		return Own.Name$"/"$Ammo(Own).AmmoAmount$"/"$Ammo(Own).MaxAmmo;
+	return string(Own.Name);
+}
+
+function TrackHang(float DeltaTime)
+{
+	local Pawn P;
+	local Bot B;
+	local int i, Free;
+
+	for ( P = Level.PawnList; P != None; P = P.NextPawn )
+	{
+		B = Bot(P);
+		if ( B == None || B.Health <= 0 )
+			continue;
+		Free = -1;
+		for ( i = 0; i < 16; i++ )
+		{
+			if ( TrkBot[i] == B )
+				break;
+			if ( Free < 0 && TrkBot[i] == None )
+				Free = i;
+		}
+		if ( i == 16 )
+		{
+			if ( Free < 0 )
+				continue;
+			i = Free;
+			TrkBot[i] = B;
+		}
+		if ( B.Physics != PHYS_Falling )
+		{
+			TrkFall[i] = 0;
+			TrkLines[i] = 0;
+			continue;
+		}
+		TrkFall[i] += DeltaTime;
+		if ( TrkLines[i] < 80 && TrkTotal < 4000 && B.Location.X > 600 && B.Location.X < 900 && B.Location.Y > -400 && B.Location.Y < -100 )
+		{
+			TrkLines[i]++;
+			TrkTotal++;
+			Log("DTBOTS hang "$B.PlayerReplicationInfo.PlayerName$" t="$TrkFall[i]$" at="$int(B.Location.X)$","$int(B.Location.Y)$","$int(B.Location.Z)$" vel="$int(B.Velocity.X)$","$int(B.Velocity.Y)$","$int(B.Velocity.Z)$" acc="$int(B.Acceleration.X)$","$int(B.Acceleration.Y)$","$int(B.Acceleration.Z)$" st="$B.GetStateName()$" mt="$B.MoveTarget$" dest="$int(B.Destination.X)$","$int(B.Destination.Y)$","$int(B.Destination.Z)$" base="$B.Base$" zone="$B.Region.Zone.Name$" label="$B.LatentFloat$" cj="$B.bCanJump$" jop="$B.bJumpOffPawn$" bj="$B.bBigJump);
+		}
+	}
+}
+
 function Tick(float DeltaTime)
 {
 	local DeathMatchPlus G;
@@ -345,6 +421,7 @@ function Tick(float DeltaTime)
 	}
 
 	TrackSlime();
+	TrackHang(DeltaTime);
 	if ( !bDumpedNav )
 	{
 		bDumpedNav = true;
@@ -422,6 +499,7 @@ function Tick(float DeltaTime)
 		Samples++;
 		if ( B.Physics == PHYS_Swimming && B.Region.Zone.bPainZone && bStarted )
 			LogSwim(B);
+		ProbePickup(B);
 		Traveled += VSize(B.Location - OldLoc[i*4+3]);
 		if ( B.Enemy == None )
 			RoamSamples++;

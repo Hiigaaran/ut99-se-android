@@ -44,6 +44,8 @@ Además de `summary` y `stuck`, `DTBots` escribe:
   `dmgEvents`, `dmgTotal`, y cuenta los segundos con enemigo, con línea de vista y disparando.
 - `DTBOTS suicide` y `DTBOTS selfdmg`: muertes sin asesino y daño de la zona (ácido, caídas).
 - `DTBOTS enterslime`, `leavewater`, `swim` y `fallstart`: cómo entra y sale un bot del ácido.
+- `DTBOTS hang` y `pickprobe`: cada tick de un bot que cae en un punto fijo, y cada segundo en que un
+  bot está junto al ítem que busca (si lo toca, si lo quiere, cuánta munición tiene).
 - `DTBOTS painnav`, `surface` y `floor`: al empezar, los nodos de ruta cerca del ácido, la altura de la
   superficie y el piso en puntos fijos de DM-Deck16][ (para comparar los dos motores).
 

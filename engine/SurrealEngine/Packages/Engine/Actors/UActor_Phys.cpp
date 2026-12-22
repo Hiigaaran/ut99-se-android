@@ -51,6 +51,26 @@ void UActor::SetCollision(bool newColActors, bool newBlockActors, bool newBlockP
 	bBlockActors() = newBlockActors;
 	bBlockPlayers() = newBlockPlayers;
 	XLevel()->Collision.AddToCollision(this);
+
+	// An actor that stops colliding stops touching. Items a pawn picks up turn their collision off
+	// (BecomeItem), but they stayed in the pawn's Touching list and in each other's. Those lists
+	// only have 4 slots: once they were full the pawn could not touch anything else, and bots stood
+	// on weapons and ammo without picking them up.
+	if (!newColActors)
+	{
+		if (engine->LaunchInfo.IsUnrealTournament_469())
+		{
+			for (const auto actor : Touching_UT469())
+				if (actor)
+					UnTouch(actor);
+		}
+		else
+		{
+			for (const auto actor : Touching())
+				if (actor)
+					UnTouch(actor);
+		}
+	}
 }
 
 bool UActor::SetLocation(const vec3& newLocation)

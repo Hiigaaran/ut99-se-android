@@ -207,7 +207,12 @@ bool UPawn::PickWallAdjust()
 		bFromWall() = false;
 		Velocity().z = JumpZ();
 		SetPhysics(PHYS_Falling);
-		Destination() = Location() + vec3(forwards, kneeHeight);
+		// Aim where a jump at full speed comes down. The bots' FallingState then works out the jump
+		// velocity from Destination (EAdjustJump): a point right next to the pawn made it jump in place.
+		UZoneInfo* zone = Region().Zone;
+		float gravity = zone ? std::abs(zone->ZoneGravity().z) : 950.0f;
+		float flightTime = 2.0f * JumpZ() / std::max(gravity, 1.0f);
+		Destination() = Location() + vec3(forwards * (GroundSpeed() * flightTime), 0.0f);
 
 		return true;
 	}
@@ -242,38 +247,35 @@ bool UPawn::PickWallAdjust()
 	return false;
 }
 
+// The velocity for a jump from here to Destination: the vertical speed the pawn already has
+// (scripts set Velocity.Z first, for example AdjustJump in UT's bots), and the horizontal speed that
+// lands it at Destination, at most GroundSpeed. Scripts compare that horizontal speed with
+// GroundSpeed to decide whether the jump can make it.
 vec3 UPawn::EAdjustJump()
 {
-	UZoneInfo* zone = FootRegion().Zone;
-	vec3 gravity = zone ? zone->ZoneGravity() : vec3(0.0f, 0.0f, -980.0f);
+	UZoneInfo* zone = Region().Zone;
+	float gravity = zone ? zone->ZoneGravity().z : -950.0f;
+	if (gravity > -1.0f)
+		gravity = -1.0f;
 
-	const float dt = 0.05f;
-	const float jumpZ = JumpZ();
-	vec3 pos = Location();
-	vec3 vel = vec3(0.0f, 0.0f, jumpZ);
-	float time = 0.0f;
-	const float maxSimTime = 5.0f;
-	const float targetZ = Location().z;
-	while (time < maxSimTime && pos.z < targetZ)
-	{
-		vel.z += gravity.z * dt;
-		pos.z += vel.z * dt;
-		time += dt;
-		if (pos.z >= targetZ) break;
-	}
+	vec3 toDest = Destination() - Location();
+	float vz = Velocity().z;
 
-	vec3 target = Focus();
-	if (dot(target - Location(), target - Location()) < 0.001f)
-		target = Destination();
-	vec3 horizontalDir = normalize(target - Location());
-	horizontalDir.z = 0.0f;
+	// Time until the pawn comes down to the height of Destination; if it can't get that high,
+	// the time to the top of the jump.
+	float discriminant = vz * vz + 2.0f * gravity * toDest.z;
+	float time;
+	if (discriminant >= 0.0f)
+		time = (-vz - std::sqrt(discriminant)) / gravity;
+	else
+		time = -vz / gravity;
+	time = std::max(time, 0.05f);
 
-	vec3 horizontalVel = horizontalDir * (length(target - Location()) / std::max(time, 0.001f));
-
+	vec3 horizontal(toDest.x / time, toDest.y / time, 0.0f);
+	float speed = length(horizontal);
 	float groundSpeed = GroundSpeed();
-	float horizSpeed = length(horizontalVel);
-	if (horizSpeed > groundSpeed)
-		horizontalVel = horizontalVel * (groundSpeed / horizSpeed);
+	if (speed > groundSpeed)
+		horizontal = horizontal * (groundSpeed / speed);
 
-	return horizontalVel + vec3(0.0f, 0.0f, jumpZ);
+	return vec3(horizontal.x, horizontal.y, vz);
 }

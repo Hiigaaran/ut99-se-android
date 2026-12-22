@@ -147,10 +147,9 @@ Con la prueba ya midiendo bien, aparecieron estos fallos del motor:
    prueba de alcance al nadar creía alcanzables nodos 250 unidades por encima del agua. Ahora el bot nada
    por la superficie, sale contra la pared (donde UT lo hace saltar fuera) y la prueba de alcance se
    detiene en la superficie.
-10. **El piso que «desaparece» en una rampa.** El bot camina en horizontal, así que al subir una rampa
-    queda un poco dentro de ella, y una prueba hacia abajo que empieza dentro del piso no lo encuentra.
-    El bot «perdía el piso» y caía: así caían al ácido en la rampa junto al pozo pequeño de DM-Deck16][.
-    Ahora, si no hay piso abajo, se busca otra vez desde un escalón más arriba antes de dejarlo caer.
+10. **(Reemplazado por el arreglo 12.)** Creí que los bots «perdían el piso» en la rampa junto al pozo
+    pequeño de DM-Deck16][. Las pruebas de piso dieron lo mismo en los dos motores: ahí de verdad no hay
+    piso, y los bots del original también caen. La diferencia real está en el arreglo 12.
 
 La prueba ahora también cuenta el daño entre bots. Con 4 bots, 4 minutos por corrida:
 
@@ -168,8 +167,38 @@ Las cifras varían mucho de una corrida a otra, por eso van en rangos. Los bots 
 original en DM-Deck16][. Las muertes entre bots siguen más bajas por el ácido: los bots que caen ahí
 ya salen, pero todavía caen más que en el original.
 
+### Arreglos 11 a 15: el ácido y los ítems
+
+11. **Rutas a pie que pasan por el ácido.** La prueba de «¿puedo llegar caminando?» solo miraba si el
+    destino estaba en una zona que hace daño, no el camino. Un recorrido que bajaba al ácido y salía
+    del otro lado contaba como válido, y los bots iban por ahí a buscar ítems junto al pozo.
+12. **El evento `Falling`.** Cuando un pawn pisa un borde y empieza a caer, UT le avisa con `Falling`.
+    Los bots pasan entonces a `FallingState` y saltan hacia su destino. SurrealEngine no lo enviaba:
+    en la rampa junto al pozo pequeño los bots caían al ácido en vez de saltar al otro lado.
+13. **`EAdjustJump`.** Debe dar la velocidad horizontal para caer justo en `Destination`, con la velocidad
+    vertical que ya tiene el pawn. SurrealEngine ignoraba esa velocidad vertical y el destino, y siempre
+    daba la velocidad máxima hacia donde miraba el bot.
+14. **`PickWallAdjust` al saltar.** Ponía el destino del salto a 1 unidad del bot. Con el arreglo 13 el
+    bot saltaba en el lugar una y otra vez. Ahora apunta a donde cae un salto a toda velocidad.
+15. **`SetCollision` no soltaba los contactos.** Cuando un ítem pasa a manos de un pawn apaga su
+    colisión, pero seguía en la lista de contactos del pawn (y de los otros ítems). Esa lista tiene 4
+    lugares; llena con las armas que el bot ya llevaba, el bot no podía tocar nada más y se quedaba
+    parado encima de armas y munición sin recogerlas.
+
+Con los arreglos 1 a 15 (4 bots, 4 minutos por corrida):
+
+| Mapa | Medida | UT original (PC) | Arreglos 1 a 10 | Arreglos 1 a 15 |
+|---|---|---|---|---|
+| DM-Deck16][ | segundos atascado sin enemigo | 1,6 a 3,7 % | 2 a 8 % | 1,5 a 3,5 % |
+| DM-Deck16][ | segundos atascado (todo) | 3 a 4 % | 5 a 7 % | 7 a 10 % |
+| DM-Deck16][ | ítems recogidos | 195 a 239 | 184 a 227 | 268 a 279 |
+| DM-Deck16][ | muertes en el ácido | 0 a 4 | 11 a 18 | 2 a 4 |
+| DM-Deck16][ | muertes entre bots | 20 a 28 | 10 a 15 | 9 a 17 |
+| DM-Turbine | segundos atascado (todo) | 3 % | 9 a 16 % | 9 % |
+| DM-Turbine | distancia recorrida (u/s por bot) | 200 a 208 | 141 a 160 | 169 |
+| DM-Turbine | impactos entre bots | 128 | 79 a 102 | 131 |
+
 ### Pendiente
 
-- **El ácido de DM-Deck16][.** Los bots todavía caen y mueren ahí bastante más que en el original.
-- **DM-Turbine.** Los bots siguen más lentos que en el original (160 u/s contra 200) y algo más
-  atascados.
+- **Combate.** Los bots se quedan más tiempo quietos peleando y matan menos que en el original.
+- **DM-Turbine.** Los bots siguen algo más lentos que en el original.

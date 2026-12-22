@@ -2,6 +2,7 @@
 #include "Precomp.h"
 #include "UPawn.h"
 #include "Packages/Engine/Actors/Info/UZoneInfo.h"
+#include "Packages/Engine/Actors/Info/ULevelInfo.h"
 #include "Packages/Engine/Resources/Level/ULevel.h"
 #include "Packages/Engine/Resources/Level/UModel.h"
 #include "Utils/Logger.h"
@@ -20,6 +21,7 @@ bool UPawn::ReachableWalking(UActor* anActor)
 
 	vec3 oldLocation = Location();
 	bool reached = false;
+	const bool startsInPain = Region().Zone->bPainZone() || FootRegion().Zone->bPainZone();
 
 	// Advance a step at a time and settle onto the floor after each one. Sweeping the whole
 	// remaining distance in a single move samples nothing in between, so a gap or a ledge
@@ -81,6 +83,16 @@ bool UPawn::ReachableWalking(UActor* anActor)
 			};
 		if (!settleOnto(settleDelta) && !settleOnto(vec3(0.0f, 0.0f, gravityDirection * walkingSimulationFallDepth)))
 			break;
+
+		// A walk that goes through a pain zone (the slime of DM-Deck16][) does not reach the goal,
+		// even if it climbs out again on the other side. Only the goal itself was checked before,
+		// so bots walked into the slime on their way to items next to it.
+		if (!startsInPain)
+		{
+			PointRegion stepRegion = XLevel()->Model->FindRegion(Location(), Level());
+			if (stepRegion.Zone && stepRegion.Zone->bPainZone() && stepRegion.Zone->DamageType() != ReducedDamageType())
+				break;
+		}
 
 		float moveDist2 = dot(actuallyMoved, actuallyMoved);
 		if (moveDist2 <= 1.0f)
