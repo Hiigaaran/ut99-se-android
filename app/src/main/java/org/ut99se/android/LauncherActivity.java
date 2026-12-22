@@ -14,9 +14,12 @@ import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.View;
+import android.widget.ArrayAdapter;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -43,6 +46,9 @@ public class LauncherActivity extends Activity {
 
     private EnginePaths paths;
     private Settings settings;
+    /** The game of the last server join, to join again after a password request. */
+    private GameInstall lastJoinGame;
+    private boolean joinAsSpectator;
     private LinearLayout gameList;
 
     @Override
@@ -63,6 +69,7 @@ public class LauncherActivity extends Activity {
         super.onResume();
         refreshList();
         showLastEngineError();
+        askPasswordIfRequested();
     }
 
     @Override
@@ -228,29 +235,178 @@ public class LauncherActivity extends Activity {
         name.setHint("Tu nombre (vacío: el de User.ini)");
         name.setSingleLine(true);
         name.setText(settings.playerName());
+        CheckBox spectator = new CheckBox(this);
+        spectator.setText("Entrar como espectador");
+        spectator.setChecked(joinAsSpectator);
+        LinearLayout search = new LinearLayout(this);
+        search.setOrientation(LinearLayout.HORIZONTAL);
+        Button lan = new Button(this);
+        lan.setText("Buscar en LAN");
+        Button internet = new Button(this);
+        internet.setText("Internet");
+        search.addView(lan, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        search.addView(internet, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         form.addView(address);
         form.addView(name);
-        new AlertDialog.Builder(this)
+        form.addView(spectator);
+        form.addView(search);
+        AlertDialog dialog = new AlertDialog.Builder(this)
                 .setTitle("Conectar a un servidor")
                 .setMessage("Servidores de UT99 436 y 469. Los paquetes que falten se descargan del servidor.")
                 .setView(form)
                 .setPositiveButton("Conectar", (d, which) -> {
                     String server = address.getText().toString().trim();
-                    String player = cleanPlayerName(name.getText().toString());
+                    settings.setPlayerName(cleanPlayerName(name.getText().toString()));
+                    joinAsSpectator = spectator.isChecked();
                     if (server.isEmpty() || server.contains(" ") || server.contains("?")) {
                         showMessage("Dirección no válida", "Escribe la dirección del servidor como IP:puerto, por ejemplo 192.168.1.10:7777.");
                         return;
                     }
-                    settings.setServer(server);
-                    settings.setPlayerName(player);
-                    launch(game, player.isEmpty() ? server : server + "?Name=" + player);
+                    joinServer(game, server);
                 })
-                .setNeutralButton("Buscar en LAN", (d, which) -> {
-                    settings.setPlayerName(cleanPlayerName(name.getText().toString()));
-                    browseLan(game);
+                .setNegativeButton("Cancelar", null)
+                .create();
+        View.OnClickListener browse = v -> {
+            settings.setPlayerName(cleanPlayerName(name.getText().toString()));
+            joinAsSpectator = spectator.isChecked();
+            dialog.dismiss();
+            if (v == lan) browseLan(game);
+            else browseInternet(game);
+        };
+        lan.setOnClickListener(browse);
+        internet.setOnClickListener(browse);
+        dialog.show();
+    }
+
+    /** Joins a server with the saved name, the spectator choice and the password saved for it. */
+    private void joinServer(GameInstall game, String server) {
+        settings.setServer(server);
+        lastJoinGame = game;
+        String url = server;
+        String player = settings.playerName();
+        if (!player.isEmpty()) url += "?Name=" + player;
+        if (joinAsSpectator) url += "?OverrideClass=Botpack.CHSpectator";
+        String password = settings.password(server);
+        if (!password.isEmpty()) url += "?Password=" + password;
+        launch(game, url);
+    }
+
+    /** The engine came back because the server wants a password: ask for it and join again. */
+    private void askPasswordIfRequested() {
+        if (!paths.passwordFile.isFile()) return;
+        String[] request = readText(paths.passwordFile, 1000).split("\n");
+        //noinspection ResultOfMethodCallIgnored
+        paths.passwordFile.delete();
+        if (request.length < 2) return;
+        String code = request[0].trim();
+        String server = request[1].trim();
+        GameInstall game = lastJoinGame;
+        if (game == null) {
+            for (GameInstall g : GameInstall.scan(paths.library)) if (g.canJoinServers()) { game = g; break; }
+        }
+        if (game == null) return;
+        final GameInstall target = game;
+        EditText password = new EditText(this);
+        password.setSingleLine(true); // before the input type: it would undo the password masking
+        password.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        password.setHint("Contraseña");
+        LinearLayout form = new LinearLayout(this);
+        form.setPadding(dp(24), dp(8), dp(24), 0);
+        form.addView(password, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        new AlertDialog.Builder(this)
+                .setTitle("Contraseña del servidor")
+                .setMessage(("WRONGPW".equals(code) ? "La contraseña no es correcta. " : "") + "El servidor " + server + " pide una contraseña para entrar.")
+                .setView(form)
+                .setPositiveButton("Entrar", (d, which) -> {
+                    String value = password.getText().toString().replace("?", "").replace(" ", "");
+                    settings.setPassword(server, value);
+                    joinServer(target, server);
                 })
                 .setNegativeButton("Cancelar", null)
                 .show();
+    }
+
+    /** Lists the servers the master servers know and joins the one the player picks. */
+    private void browseInternet(GameInstall game) {
+        AlertDialog searching = new AlertDialog.Builder(this)
+                .setTitle("Servidores de Internet")
+                .setMessage("Pidiendo la lista a los servidores maestros…")
+                .setCancelable(false)
+                .show();
+        worker.execute(() -> {
+            InternetBrowser.Result result;
+            try {
+                result = InternetBrowser.scan(message -> main.post(() -> searching.setMessage(message)));
+            } catch (InterruptedException e) {
+                return;
+            }
+            final InternetBrowser.Result found = result;
+            main.post(() -> {
+                searching.dismiss();
+                if (found.mastersAnswered == 0) {
+                    showMessage("Servidores de Internet", "Ningún servidor maestro respondió. Revisa la conexión a Internet.");
+                    return;
+                }
+                showServerList(game, found);
+            });
+        });
+    }
+
+    private void showServerList(GameInstall game, InternetBrowser.Result found) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(16), dp(4), dp(16), 0);
+        TextView status = new TextView(this);
+        CheckBox compatibleOnly = new CheckBox(this);
+        compatibleOnly.setText("Solo versiones compatibles (436 y 469)");
+        compatibleOnly.setChecked(true);
+        CheckBox withPlayers = new CheckBox(this);
+        withPlayers.setText("Solo con jugadores");
+        ListView list = new ListView(this);
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1);
+        list.setAdapter(adapter);
+        List<LanBrowser.Server> shown = new java.util.ArrayList<>();
+        Runnable refresh = () -> {
+            shown.clear();
+            adapter.clear();
+            for (LanBrowser.Server server : found.servers) {
+                if (compatibleOnly.isChecked() && !server.compatible()) continue;
+                if (withPlayers.isChecked() && server.players == 0) continue;
+                shown.add(server);
+                adapter.add(describe(server));
+            }
+            adapter.notifyDataSetChanged();
+            status.setText(shown.size() + " servidores, ordenados por ping (" + found.servers.size() + " respondieron de "
+                    + found.listed + " en la lista de " + found.mastersAnswered + " servidores maestros).");
+        };
+        compatibleOnly.setOnCheckedChangeListener((v, checked) -> refresh.run());
+        withPlayers.setOnCheckedChangeListener((v, checked) -> refresh.run());
+        box.addView(status);
+        box.addView(compatibleOnly);
+        box.addView(withPlayers);
+        box.addView(list, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(360)));
+        refresh.run();
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("Servidores de Internet")
+                .setView(box)
+                .setNegativeButton("Cerrar", null)
+                .show();
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            dialog.dismiss();
+            joinServer(game, shown.get(position).address());
+        });
+    }
+
+    private static String describe(LanBrowser.Server server) {
+        StringBuilder line = new StringBuilder();
+        line.append(server.name.isEmpty() ? server.address() : server.name);
+        line.append("\n").append(server.map);
+        if (!server.gameType.isEmpty()) line.append(" · ").append(server.gameType);
+        line.append(" · ").append(server.players).append("/").append(server.maxPlayers);
+        if (server.pingMs != Long.MAX_VALUE) line.append(" · ").append(server.pingMs).append(" ms");
+        if (!server.version.isEmpty()) line.append(" · v").append(server.version);
+        line.append("\n").append(server.address());
+        return line.toString();
     }
 
     /** Looks for servers on the local network and joins the one the player picks. */
@@ -280,26 +436,10 @@ public class LauncherActivity extends Activity {
                     return;
                 }
                 String[] items = new String[result.size()];
-                for (int i = 0; i < items.length; i++) {
-                    LanBrowser.Server server = result.get(i);
-                    StringBuilder line = new StringBuilder();
-                    line.append(server.name.isEmpty() ? server.address() : server.name);
-                    line.append("\n").append(server.map);
-                    if (!server.gameType.isEmpty()) line.append(" · ").append(server.gameType);
-                    line.append(" · ").append(server.players).append("/").append(server.maxPlayers);
-                    if (server.pingMs != Long.MAX_VALUE) line.append(" · ").append(server.pingMs).append(" ms");
-                    if (!server.version.isEmpty()) line.append(" · v").append(server.version);
-                    line.append("\n").append(server.address());
-                    items[i] = line.toString();
-                }
+                for (int i = 0; i < items.length; i++) items[i] = describe(result.get(i));
                 new AlertDialog.Builder(this)
                         .setTitle("Servidores en la red local")
-                        .setItems(items, (d, which) -> {
-                            LanBrowser.Server server = result.get(which);
-                            settings.setServer(server.address());
-                            String player = settings.playerName();
-                            launch(game, player.isEmpty() ? server.address() : server.address() + "?Name=" + player);
-                        })
+                        .setItems(items, (d, which) -> joinServer(game, result.get(which).address()))
                         .setNegativeButton("Cancelar", null)
                         .show();
             });
@@ -320,6 +460,8 @@ public class LauncherActivity extends Activity {
     private void launch(GameInstall game, String url) {
         //noinspection ResultOfMethodCallIgnored
         paths.errorFile.delete();
+        //noinspection ResultOfMethodCallIgnored
+        paths.passwordFile.delete();
         Intent intent = new Intent(this, GameActivity.class);
         if (url != null) intent.putExtra(GameActivity.EXTRA_URL, url);
         intent.putExtra(GameActivity.EXTRA_GAME_DIR, game.root.getAbsolutePath());

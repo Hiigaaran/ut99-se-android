@@ -46,6 +46,8 @@ void NetClientConnection::Close()
 	channels.clear();
 	uses.clear();
 	welcomeLevel.clear();
+	pendingFailure.clear();
+	failCode.clear();
 	PackageMapSize = 0;
 }
 
@@ -334,6 +336,10 @@ void NetClientConnection::DeliverBunch(NetIncomingBunch& bunch)
 				break;
 			HandleControlMessage(message);
 		}
+		// FAILURE comes with the reason the player reads; a FAILCODE after it in the same bunch says
+		// what kind of failure it is (NEEDPW, WRONGPW).
+		if (!pendingFailure.empty())
+			Fail(pendingFailure);
 		return;
 	}
 
@@ -424,7 +430,15 @@ void NetClientConnection::HandleControlMessage(const std::string& message)
 		welcomeLevel = GetParam(message, "LEVEL");
 		state = State::Welcomed;
 	}
-	else if (message.rfind("FAILURE", 0) == 0 || message.rfind("UPGRADE", 0) == 0)
+	else if (message.rfind("FAILCODE", 0) == 0)
+	{
+		failCode = message.size() > 9 ? message.substr(9) : std::string();
+	}
+	else if (message.rfind("FAILURE", 0) == 0)
+	{
+		pendingFailure = message;
+	}
+	else if (message.rfind("UPGRADE", 0) == 0)
 	{
 		Fail(message);
 	}

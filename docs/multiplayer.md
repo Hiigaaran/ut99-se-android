@@ -341,6 +341,64 @@ El launcher (`LanBrowser.java`, botón **Buscar en LAN** del diálogo Conectar) 
 muestra nombre, mapa, tipo de juego, jugadores, ping y versión. El emulador de Android no reenvía
 broadcasts a la computadora que lo corre: ahí también se pregunta directamente a `10.0.2.2`.
 
+### Lista de servidores de Internet
+
+El protocolo sale del script público `UBrowser.UBrowserGSpyLink` (cómo pide la lista el navegador
+del juego) y de lo que se observó:
+
+1. El cliente abre TCP al puerto 28900 del servidor maestro. El maestro manda
+   `\basic\\secure\XXXXXX` (seis caracteres).
+2. El cliente contesta `\gamename\ut\location\0\validate\<respuesta>\final\` y después
+   `\list\\gamename\ut\final\`.
+3. El maestro manda `\ip\a.b.c.d:puerto\ip\...\final\`. El puerto es el de consulta del servidor,
+   no el del juego.
+
+`validate` es nativo en el juego. Para conocerlo, un maestro falso local
+(`tools/net/fakemaster.py`) le mandó al cliente original 436 ocho desafíos elegidos, y se anotaron
+las respuestas (`tools/net/gsvalidate-pairs.txt`). La respuesta resulta ser:
+
+- se prepara una permutación de 0..255 mezclada con la clave del juego (`Z5Nfb0` para `ut`), como
+  en RC4;
+- cada byte del desafío se combina con la permutación (los índices avanzan con el propio byte + 1)
+  y se le hace XOR;
+- el resultado va en base64.
+
+`tools/net/gsvalidate.py` lo implementa y reproduce los ocho pares.
+
+Los maestros que usa hoy la comunidad son los de la lista que trae UT 469 (333networks, OldUnreal,
+etc.). Las pruebas fueron solo de lectura: lista y `\info\`. 333networks y OldUnreal devolvieron
+unos 940 servidores cada uno (casi los mismos). Más de 700 contestaron `\info\`; la mayoría son
+469, unos 30 son 451 y unos pocos 436.
+
+En el launcher, `InternetBrowser.java` (botón **Internet** del diálogo Conectar):
+
+- pide la lista a todos los maestros en paralelo y junta las direcciones;
+- manda `\info\` a cada servidor y recibe en otro hilo, para medir bien el ping;
+- muestra nombre, mapa, tipo de juego, jugadores, ping y versión, ordenados por ping;
+- filtros: solo versiones compatibles (432 a 436 y 469) y solo servidores con jugadores.
+
+### Contraseña
+
+Si el servidor tiene `GamePassword`, al `LOGIN` sin contraseña contesta
+`FAILURE You need to enter a password to join this game.` y después `FAILCODE NEEDPW`. Con una
+contraseña equivocada contesta `FAILCODE WRONGPW`. Son los mismos códigos con los que el
+`UTConsole` original abre su ventana de contraseña. La contraseña va en la URL como
+`?Password=...`.
+
+En Android, el motor escribe el código y la dirección en el archivo `SURREAL_PASSWORD_FILE` y
+termina. El launcher pide la contraseña (y avisa si la anterior era incorrecta), la guarda para ese
+servidor y vuelve a entrar.
+
+Para esto hubo que corregir un error de SurrealEngine: `UnrealURL` perdía la última opción de una
+URL con más de una (`?Name=X?Password=Y` quedaba sin `Password`).
+
+### Espectador
+
+Se entra como espectador con `?OverrideClass=Botpack.CHSpectator`, la opción que lee el `Login` de
+`DeathMatchPlus`. El servidor acepta hasta `MaxSpectators`. En el launcher es la casilla **Entrar
+como espectador**. Probado en 436 y 469: el espectador recorre el mapa libre y ve a los jugadores.
+Todavía no sigue a un jugador con FIRE.
+
 ## Plan de pruebas
 
 1. Ida y vuelta de paquetes con capturas reales (hecho). Se repetirá con capturas de 451 y 469.
@@ -416,6 +474,7 @@ broadcasts a la computadora que lo corre: ahí también se pregunta directamente
 ## Pendientes conocidos
 
 - Servidores 451 (sin probar todavía).
-- Lista de servidores de Internet (servidores maestros).
-- Contraseña de servidor y espectador.
+- Espectador: seguir con la cámara a un jugador (FIRE).
+- Entrar a servidores públicos de Internet: la lista funciona, pero en las pruebas solo se entró a
+  servidores locales.
 - Unreal Gold en red.

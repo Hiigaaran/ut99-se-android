@@ -71,6 +71,8 @@ public:
 
 	State GetState() const { return state; }
 	const std::string& GetError() const { return error; }
+	// The server's FAILCODE after a failed login: NEEDPW or WRONGPW for a password, else empty.
+	const std::string& GetFailCode() const { return failCode; }
 	const std::string& GetLevel() const { return welcomeLevel; }
 	const std::vector<PackageUse>& GetPackageUses() const { return uses; }
 	const std::vector<DownloadManager>& GetDownloadManagers() const { return downloadManagers; }
@@ -119,6 +121,8 @@ private:
 	NetAddress server;
 	State state = State::Closed;
 	std::string error;
+	std::string pendingFailure;
+	std::string failCode;
 	std::string loginURL;
 	int netSpeed = 2600;
 

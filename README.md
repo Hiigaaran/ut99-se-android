@@ -10,7 +10,7 @@ Unreal Gold.
 
 > Estado: **pre-alpha (0.4.x)**. Funciona y se puede jugar contra bots. El multijugador está en
 > desarrollo: ya se puede entrar a servidores de UT 436 y 469 con el botón **Conectar**, por
-> dirección o buscando en la red local. Se bajan los paquetes que falten (también `.uz`) y se
+> dirección, buscando en la red local o en la lista de servidores de Internet. Se bajan los paquetes que falten (también `.uz`) y se
 > sigue jugando cuando el servidor cambia de mapa (ver [docs/multiplayer.md](docs/multiplayer.md)). Hay errores conocidos (ver abajo). Probado en el emulador de Android Studio con un perfil parecido a un
 > Samsung Galaxy S26 (2340×1080, Android 16, x86_64). Aún no se ha probado en un teléfono físico.
 
@@ -32,7 +32,9 @@ Unreal Gold.
 ## Qué funciona (v0.4.0)
 
 - **Multijugador (en desarrollo).** Servidores de UT 436 y 469 (451 sin probar):
-  - botón **Conectar** con dirección y nombre, o **Buscar en LAN** para elegir un servidor de la red local;
+  - botón **Conectar** con dirección y nombre, **Buscar en LAN** o **Internet** (lista de los servidores
+    maestros de la comunidad, con ping y filtro de versiones compatibles);
+  - servidores con contraseña (se pide y se recuerda) y modo espectador;
   - los paquetes que falten se bajan del servidor, por su redirect HTTP (también `.uz`) o por la
     conexión, con una pantalla de avance, y quedan en `Cache/`;
   - cuando el servidor cambia de mapa, el juego se reconecta y carga el siguiente.

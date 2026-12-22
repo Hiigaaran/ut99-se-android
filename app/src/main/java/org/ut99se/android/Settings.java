@@ -64,6 +64,15 @@ final class Settings {
         prefs.edit().putString(KEY_PLAYER_NAME, value).apply();
     }
 
+    /** Last password used for a server ("host:port"), like the game's SavedPasswords. */
+    String password(String server) {
+        return prefs.getString("password:" + server, "");
+    }
+
+    void setPassword(String server, String value) {
+        prefs.edit().putString("password:" + server, value).apply();
+    }
+
     private static String label(String[] values, String[] labels, String value) {
         for (int i = 0; i < values.length; i++) if (values[i].equals(value)) return labels[i];
         return labels[0];

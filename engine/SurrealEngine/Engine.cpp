@@ -1173,7 +1173,7 @@ void Engine::JoinServer(UnrealURL url, bool serverTravel)
 	bool joined = ConnectToServer(url);
 	// After a map change the server is still loading the next map for a few seconds, and an
 	// answer from the old level can make the login fail (469 says FAILURE CHALLENGE): try again.
-	for (int attempt = 1; !joined && serverTravel && attempt <= 5; attempt++)
+	for (int attempt = 1; !joined && serverTravel && netFailCode.empty() && attempt <= 5; attempt++)
 	{
 		LogMessage("Net: the server is changing maps, trying again");
 		auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
@@ -1184,6 +1184,7 @@ void Engine::JoinServer(UnrealURL url, bool serverTravel)
 		}
 		joined = ConnectToServer(url);
 	}
+	std::string serverAddress = url.Map;
 	if (!joined)
 		url = GetDefaultURL(packages->GetIniValue("system", "URL", "LocalMap"));
 	NetClientMode = joined;
@@ -1196,6 +1197,15 @@ void Engine::JoinServer(UnrealURL url, bool serverTravel)
 	{
 		LoginPlayer();
 		ShowProgressMessage("Connection failed", netFailure);
+
+		// The server wants a password: on Android the launcher asks for it and starts the game again.
+		const char* passwordFile = std::getenv("SURREAL_PASSWORD_FILE");
+		if (passwordFile && (netFailCode == "NEEDPW" || netFailCode == "WRONGPW"))
+		{
+			File::write_all_text(passwordFile, netFailCode + "\n" + serverAddress + "\n");
+			LogMessage("Net: the server wants a password, asking for it");
+			quit = true;
+		}
 	}
 }
 
@@ -1213,6 +1223,7 @@ void Engine::LeaveNetGame()
 bool Engine::ConnectToServer(UnrealURL& url)
 {
 	netFailure.clear();
+	netFailCode.clear();
 	netJoinURL = url;
 	std::string address = url.Map;
 	if (address.rfind("unreal://", 0) == 0)
@@ -1236,6 +1247,13 @@ bool Engine::ConnectToServer(UnrealURL& url)
 		std::string value = url.GetOption(option);
 		if (value.empty())
 			value = packages->GetIniValue("user", "DefaultPlayer", option);
+		if (!value.empty())
+			loginURL += std::string("?") + option + "=" + value;
+	}
+	// The game password, and OverrideClass=Botpack.CHSpectator to join as a spectator.
+	for (const char* option : { "Password", "OverrideClass" })
+	{
+		std::string value = url.GetOption(option);
 		if (!value.empty())
 			loginURL += std::string("?") + option + "=" + value;
 	}
@@ -1266,7 +1284,8 @@ bool Engine::ConnectToServer(UnrealURL& url)
 		if (state == NetClientConnection::State::Failed || elapsed > 15.0)
 		{
 			netFailure = address + ": " + (state == NetClientConnection::State::Failed ? netConnection->GetError() : std::string("no answer"));
-			LogMessage("Net: could not join " + netFailure);
+			netFailCode = netConnection->GetFailCode();
+			LogMessage("Net: could not join " + netFailure + (netFailCode.empty() ? "" : " (" + netFailCode + ")"));
 			netConnection.reset();
 			return false;
 		}

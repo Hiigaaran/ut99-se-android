@@ -41,6 +41,34 @@ final class LanBrowser {
         String address() {
             return host + ":" + port;
         }
+
+        /** Versions this client has been tested with: 432 to 436 and 469. */
+        boolean compatible() {
+            int v = 0;
+            for (int i = 0; i < version.length() && Character.isDigit(version.charAt(i)); i++) v = v * 10 + (version.charAt(i) - '0');
+            return (v >= 432 && v <= 436) || v == 469;
+        }
+    }
+
+    /** A server from its "\info\" answer; queryPort is where the answer came from. */
+    static Server fromInfo(String host, int queryPort, Map<String, String> values) {
+        Server server = new Server();
+        server.host = host;
+        server.queryPort = queryPort;
+        server.port = queryPort - 1;
+        fill(server, values);
+        return server;
+    }
+
+    private static void fill(Server server, Map<String, String> values) {
+        server.name = values.getOrDefault("hostname", "");
+        server.map = values.containsKey("maptitle") ? values.get("maptitle") : values.getOrDefault("mapname", "");
+        server.gameType = values.getOrDefault("gametype", "");
+        server.version = values.getOrDefault("gamever", "");
+        server.players = parseInt(values.get("numplayers"));
+        server.maxPlayers = parseInt(values.get("maxplayers"));
+        int hostPort = parseInt(values.get("hostport"));
+        if (hostPort > 0) server.port = hostPort;
     }
 
     private static final int BEACON_PORT = 8777;
@@ -107,15 +135,7 @@ final class LanBrowser {
                 socket.receive(packet);
                 if (!packet.getAddress().equals(address) || packet.getPort() != server.queryPort) continue;
                 server.pingMs = System.currentTimeMillis() - start;
-                Map<String, String> values = parse(new String(packet.getData(), 0, packet.getLength(), StandardCharsets.ISO_8859_1));
-                server.name = values.getOrDefault("hostname", "");
-                server.map = values.containsKey("maptitle") ? values.get("maptitle") : values.getOrDefault("mapname", "");
-                server.gameType = values.getOrDefault("gametype", "");
-                server.version = values.getOrDefault("gamever", "");
-                server.players = parseInt(values.get("numplayers"));
-                server.maxPlayers = parseInt(values.get("maxplayers"));
-                int hostPort = parseInt(values.get("hostport"));
-                if (hostPort > 0) server.port = hostPort;
+                fill(server, parse(new String(packet.getData(), 0, packet.getLength(), StandardCharsets.ISO_8859_1)));
                 return;
             }
         } catch (java.io.IOException e) {

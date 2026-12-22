@@ -19,12 +19,15 @@ final class EnginePaths {
     final File library;
     /** Written by the engine when it stops on an unhandled exception (plus a .log next to it). */
     final File errorFile;
+    /** Written by the engine when a server asks for a password: the fail code and the server address. */
+    final File passwordFile;
 
     EnginePaths(Context context) {
         home = new File(context.getFilesDir(), "home");
         File external = context.getExternalFilesDir(null);
         library = new File(external != null ? external : context.getFilesDir(), "games");
         errorFile = new File(home, "last_error.txt");
+        passwordFile = new File(home, "password_request.txt");
     }
 
     void prepare(Context context) throws IOException {

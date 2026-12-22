@@ -40,6 +40,7 @@ public class GameActivity extends SDLActivity {
             paths.prepare(this);
             Os.setenv("HOME", paths.home.getAbsolutePath(), true);
             Os.setenv("SURREAL_ERROR_FILE", paths.errorFile.getAbsolutePath(), true);
+            Os.setenv("SURREAL_PASSWORD_FILE", paths.passwordFile.getAbsolutePath(), true);
             // UI scale for the 2D canvas: "auto" lets the engine pick from the screen height.
             String uiScale = getIntent().getStringExtra(EXTRA_UI_SCALE);
             if (uiScale != null && !uiScale.equals("auto")) Os.setenv("SURREAL_UI_SCALE", uiScale, true);

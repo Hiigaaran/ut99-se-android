@@ -49,10 +49,10 @@ UnrealURL::UnrealURL(std::string urlString)
 		char paramType = urlString[mapNamePos]; // Can be '/', '#' or '?'
 		std::string allParams = urlString.substr(mapNamePos + 1);
 
-		auto nextParamPos = StrTools::find_first_of_any(allParams, "?/#");
-
-		do
+		// Every part up to the next separator, the last one included (map?a=1?b=2 keeps b=2).
+		while (true)
 		{
+			auto nextParamPos = StrTools::find_first_of_any(allParams, "?/#");
 			if (paramType == '#' || paramType == '/')
 				Portal = allParams.substr(0, nextParamPos);
 			else if (paramType == '?')
@@ -61,12 +61,11 @@ UnrealURL::UnrealURL(std::string urlString)
 				AddOrReplaceOption(optionStr);
 			}
 
-			if (nextParamPos != std::string::npos)
-				paramType = allParams[nextParamPos];
-
+			if (nextParamPos == std::string::npos)
+				break;
+			paramType = allParams[nextParamPos];
 			allParams = allParams.substr(nextParamPos + 1);
-			nextParamPos = StrTools::find_first_of_any(allParams, "?/#");
-		} while (nextParamPos != std::string::npos);
+		}
 	}
 }
 
