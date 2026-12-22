@@ -8,6 +8,7 @@
 
 #include "surrealwidgets/core/image.h"
 #include <algorithm>
+#include <atomic>
 #include <vector>
 
 #ifdef __ANDROID__
@@ -28,16 +29,28 @@ namespace
 	{
 		std::unordered_map<SDL_JoystickID, SDL_Gamepad*> Pads;
 		Sint16 Axis[SDL_GAMEPAD_AXIS_COUNT] = {};
-		bool MoveKeys[4] = {}; // W, S, A, D from the left stick
-		bool Triggers[2] = {}; // left trigger = right mouse (AltFire), right trigger = left mouse (Fire)
+		bool Triggers[2] = {}; // left trigger (Joy3, AltFire), right trigger (Joy1, Fire)
+		InputKey TriggerKeys[2] = { InputKey::None, InputKey::None }; // what each trigger's press sent
+		InputKey SentKeys[SDL_GAMEPAD_BUTTON_COUNT] = {}; // what each button's press sent
+		bool MenuClick = false; // the left mouse button is held by A or the right trigger in a menu
 		Uint64 LastLookTicks = 0;
 		float LookRemainderX = 0.0f;
 		float LookRemainderY = 0.0f;
 	};
 	SDL3GamepadState GamepadState;
 
-	const int GamepadStickDeadzone = 8192; // ~25%
 	const int GamepadTriggerThreshold = 16384;
+
+	// Stick deadzone as a fraction of full deflection. Override with SURREAL_GAMEPAD_DEADZONE (0.05-0.5).
+	float GamepadDeadzone()
+	{
+		static float deadzone = []() {
+			const char* value = SDL_getenv("SURREAL_GAMEPAD_DEADZONE");
+			float v = value ? (float)SDL_atof(value) : 0.2f;
+			return std::clamp(v, 0.05f, 0.5f);
+		}();
+		return deadzone;
+	}
 
 	// Look speed in mouse counts per second at full stick deflection.
 	// Override with the SURREAL_GAMEPAD_LOOK_SENSITIVITY environment variable (multiplier, default 1).
@@ -53,18 +66,22 @@ namespace
 		return speed;
 	}
 
-	float GamepadStickValue(Sint16 raw)
+	float GamepadStickValue(Sint16 raw, bool curve = true)
 	{
 		float v = raw / 32767.0f;
-		const float deadzone = GamepadStickDeadzone / 32767.0f;
+		const float deadzone = GamepadDeadzone();
 		float mag = std::fabs(v);
 		if (mag < deadzone)
 			return 0.0f;
 		mag = std::min((mag - deadzone) / (1.0f - deadzone), 1.0f);
-		mag *= mag; // finer control near the center
+		if (curve)
+			mag *= mag; // finer control near the center
 		return v < 0.0f ? -mag : mag;
 	}
 }
+
+// window.cpp: the movement stick the game reads every frame (JoyX/JoyY in Engine::UpdateInput)
+extern "C" void SurrealWidgets_SetGamepadMoveStick(float x, float y);
 
 Uint32 SDL3DisplayWindow::PaintEventNumber = 0xffffffff;
 bool SDL3DisplayWindow::ExitRunLoop;
@@ -327,6 +344,7 @@ void SDL3DisplayWindow::LockCursor()
 	AndroidCursorLocked = true;
 	AndroidInputWindowID = SDL_GetWindowID(Handle.window);
 #endif
+	UpdateGamepadDigitalAxes(); // the left stick moves the player only while the cursor is locked
 }
 
 void SDL3DisplayWindow::UnlockCursor()
@@ -337,6 +355,7 @@ void SDL3DisplayWindow::UnlockCursor()
 	AndroidCursorLocked = false;
 	AndroidInputWindowID = SDL_GetWindowID(Handle.window);
 #endif
+	UpdateGamepadDigitalAxes(); // the left stick moves the player only while the cursor is locked
 }
 
 void SDL3DisplayWindow::CaptureMouse()
@@ -652,7 +671,9 @@ void SDL3DisplayWindow::DispatchEvent(const SDL_Event& event)
 	if (joyDown && keyDown) dropJoyDown = true;
 
 	// steamdeck desktop mode fires double events
+#ifndef __ANDROID__ // on Android, one key press in the same 10 ms as a pad button would mute the pad for good
 	if (dropJoyDown && event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) return;
+#endif
 
 	if (event.type >= SDL_EVENT_WINDOW_FIRST && event.type <= SDL_EVENT_WINDOW_LAST)
 		window->OnWindowEvent(event.window);
@@ -717,21 +738,34 @@ void SDL3DisplayWindow::OnJoyButtonDown(const SDL_GamepadButtonEvent& event)
 
 void SDL3DisplayWindow::SendGamepadButton(SDL_GamepadButton button, bool down)
 {
-	// In game (cursor locked) the shoulders switch weapons like the mouse wheel does
-	if (CursorLocked && (button == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER || button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER))
+	if (button < 0 || button >= SDL_GAMEPAD_BUTTON_COUNT)
+		return;
+
+	// A release goes out as whatever its press sent, even if a menu opened or closed in between.
+	InputKey& sent = GamepadState.SentKeys[button];
+	if (!down)
 	{
-		if (down)
-			WindowHost->OnWindowMouseWheel(GetCursorPos(), button == SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER ? InputKey::MouseWheelDown : InputKey::MouseWheelUp);
+		InputKey key = sent;
+		sent = InputKey::None;
+		if (key == InputKey::LeftMouse)
+			SetMenuClick(false);
+		else if (key != InputKey::None)
+			WindowHost->OnWindowKeyUp(key);
+		return;
+	}
+
+	// Menus: A clicks at the cursor (UWindow menus are mouse driven)
+	if (!CursorLocked && button == SDL_GAMEPAD_BUTTON_SOUTH)
+	{
+		sent = InputKey::LeftMouse;
+		SetMenuClick(true);
 		return;
 	}
 
 	InputKey key = GameControllerButtonToInputKey(button, CursorLocked);
-	if (key == InputKey::None)
-		return;
-	if (down)
+	sent = key;
+	if (key != InputKey::None)
 		WindowHost->OnWindowKeyDown(key);
-	else
-		WindowHost->OnWindowKeyUp(key);
 }
 
 Point SDL3DisplayWindow::GetCursorPos()
@@ -796,25 +830,16 @@ void SDL3DisplayWindow::OnGamepadEvent(const SDL_Event& event)
 
 void SDL3DisplayWindow::UpdateGamepadDigitalAxes()
 {
-	// Left stick -> W/S/A/D
-	static const InputKey moveKeys[4] = { InputKey::W, InputKey::S, InputKey::A, InputKey::D };
-	Sint16 lx = GamepadState.Axis[SDL_GAMEPAD_AXIS_LEFTX];
-	Sint16 ly = GamepadState.Axis[SDL_GAMEPAD_AXIS_LEFTY];
-	bool wanted[4] = { ly < -GamepadStickDeadzone, ly > GamepadStickDeadzone, lx < -GamepadStickDeadzone, lx > GamepadStickDeadzone };
-	for (int i = 0; i < 4; i++)
-	{
-		if (wanted[i] != GamepadState.MoveKeys[i])
-		{
-			GamepadState.MoveKeys[i] = wanted[i];
-			if (wanted[i])
-				WindowHost->OnWindowKeyDown(moveKeys[i]);
-			else
-				WindowHost->OnWindowKeyUp(moveKeys[i]);
-		}
-	}
+	// The left stick is analog: the game reads it every frame (SurrealWidgets_GetMoveStick). In menus
+	// it moves the cursor instead (UpdateGamepadLook).
+	if (CursorLocked)
+		SurrealWidgets_SetGamepadMoveStick(GamepadStickValue(GamepadState.Axis[SDL_GAMEPAD_AXIS_LEFTX], false), GamepadStickValue(GamepadState.Axis[SDL_GAMEPAD_AXIS_LEFTY], false));
+	else
+		SurrealWidgets_SetGamepadMoveStick(0.0f, 0.0f);
 
-	// Triggers -> mouse buttons: right = Fire (left mouse), left = AltFire (right mouse)
-	static const InputKey triggerKeys[2] = { InputKey::RightMouse, InputKey::LeftMouse };
+	// Triggers: in game the Joy1 (right, Fire) and Joy3 (left, AltFire) buttons, bound in User.ini.
+	// In menus the right trigger clicks like A.
+	static const InputKey triggerKeys[2] = { InputKey::Joy3, InputKey::Joy1 };
 	bool pressed[2] = { GamepadState.Axis[SDL_GAMEPAD_AXIS_LEFT_TRIGGER] > GamepadTriggerThreshold, GamepadState.Axis[SDL_GAMEPAD_AXIS_RIGHT_TRIGGER] > GamepadTriggerThreshold };
 	for (int i = 0; i < 2; i++)
 	{
@@ -822,16 +847,48 @@ void SDL3DisplayWindow::UpdateGamepadDigitalAxes()
 		{
 			GamepadState.Triggers[i] = pressed[i];
 			if (pressed[i])
-				WindowHost->OnWindowMouseDown(GetCursorPos(), triggerKeys[i]);
+			{
+				if (!CursorLocked && i == 1)
+				{
+					GamepadState.TriggerKeys[i] = InputKey::LeftMouse;
+					SetMenuClick(true);
+				}
+				else if (CursorLocked)
+				{
+					GamepadState.TriggerKeys[i] = triggerKeys[i];
+					WindowHost->OnWindowKeyDown(triggerKeys[i]);
+				}
+			}
 			else
-				WindowHost->OnWindowMouseUp(GetCursorPos(), triggerKeys[i]);
+			{
+				InputKey key = GamepadState.TriggerKeys[i];
+				GamepadState.TriggerKeys[i] = InputKey::None;
+				if (key == InputKey::LeftMouse)
+					SetMenuClick(false);
+				else if (key != InputKey::None)
+					WindowHost->OnWindowKeyUp(key);
+			}
 		}
 	}
+}
+
+void SDL3DisplayWindow::SetMenuClick(bool down)
+{
+	if (down == GamepadState.MenuClick)
+		return;
+	GamepadState.MenuClick = down;
+	if (down)
+		WindowHost->OnWindowMouseDown(GetCursorPos(), InputKey::LeftMouse);
+	else
+		WindowHost->OnWindowMouseUp(GetCursorPos(), InputKey::LeftMouse);
 }
 
 void SDL3DisplayWindow::ReleaseGamepadInputs()
 {
 	UpdateGamepadDigitalAxes(); // all axes are zero at this point, so this releases everything
+	for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; i++)
+		SendGamepadButton((SDL_GamepadButton)i, false);
+	SetMenuClick(false);
 	GamepadState.LookRemainderX = 0.0f;
 	GamepadState.LookRemainderY = 0.0f;
 }
@@ -844,13 +901,19 @@ void SDL3DisplayWindow::UpdateGamepadLook()
 	if (GamepadState.Pads.empty() || last == 0)
 		return;
 
-	float rx = GamepadStickValue(GamepadState.Axis[SDL_GAMEPAD_AXIS_RIGHTX]);
-	float ry = GamepadStickValue(GamepadState.Axis[SDL_GAMEPAD_AXIS_RIGHTY]);
-	if (rx == 0.0f && ry == 0.0f)
-		return;
-
 	SDL3DisplayWindow* window = GetGamepadTargetWindow();
 	if (!window)
+		return;
+
+	float rx = GamepadStickValue(GamepadState.Axis[SDL_GAMEPAD_AXIS_RIGHTX]);
+	float ry = GamepadStickValue(GamepadState.Axis[SDL_GAMEPAD_AXIS_RIGHTY]);
+	if (!window->CursorLocked)
+	{
+		// Menus: either stick moves the cursor
+		rx = std::clamp(rx + GamepadStickValue(GamepadState.Axis[SDL_GAMEPAD_AXIS_LEFTX]), -1.0f, 1.0f);
+		ry = std::clamp(ry + GamepadStickValue(GamepadState.Axis[SDL_GAMEPAD_AXIS_LEFTY]), -1.0f, 1.0f);
+	}
+	if (rx == 0.0f && ry == 0.0f)
 		return;
 
 	float dt = std::min((now - last) / 1'000'000'000.0f, 0.1f);
@@ -1111,29 +1174,44 @@ InputKey SDL3DisplayWindow::ScancodeToInputKey(SDL_Scancode keycode)
 
 InputKey SDL3DisplayWindow::GameControllerButtonToInputKey(const SDL_GamepadButton button, bool inGame)
 {
+	// Start opens and closes the game menu everywhere, whatever User.ini binds.
+	if (button == SDL_GAMEPAD_BUTTON_START)
+		return InputKey::Escape;
+
 	if (inGame)
 	{
+		// Joystick buttons, bound in User.ini. Joy1 and Joy3 are the triggers (see
+		// UpdateGamepadDigitalAxes). The Android launcher writes the default bindings
+		// (docs/controls.md) where User.ini still has the game's stock ones.
 		switch (button)
 		{
-			case SDL_GAMEPAD_BUTTON_SOUTH:          return InputKey::Space;  // Jump
-			case SDL_GAMEPAD_BUTTON_EAST:           return InputKey::C;      // Duck
-			default: break;
+			case SDL_GAMEPAD_BUTTON_SOUTH:          return InputKey::Joy2;  // A: Jump
+			case SDL_GAMEPAD_BUTTON_EAST:           return InputKey::Joy4;  // B: Duck
+			case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return InputKey::Joy5;  // RB: NextWeapon
+			case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:  return InputKey::Joy6;  // LB: PrevWeapon
+			case SDL_GAMEPAD_BUTTON_WEST:           return InputKey::Joy7;  // X: SwitchToBestWeapon
+			case SDL_GAMEPAD_BUTTON_NORTH:          return InputKey::Joy8;  // Y: Talk
+			case SDL_GAMEPAD_BUTTON_BACK:           return InputKey::Joy9;  // Select: ShowScores
+			case SDL_GAMEPAD_BUTTON_DPAD_LEFT:      return InputKey::Joy11; // InventoryPrevious
+			case SDL_GAMEPAD_BUTTON_DPAD_UP:        return InputKey::Joy12; // InventoryActivate
+			case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:     return InputKey::Joy13; // InventoryNext
+			case SDL_GAMEPAD_BUTTON_DPAD_DOWN:      return InputKey::Joy14;
+			case SDL_GAMEPAD_BUTTON_LEFT_STICK:     return InputKey::Joy15;
+			case SDL_GAMEPAD_BUTTON_RIGHT_STICK:    return InputKey::Joy16;
+			default:                                return InputKey::None;
 		}
 	}
-	if (button == SDL_GAMEPAD_BUTTON_START)
-		return InputKey::Escape; // menu
 
+	// Menus (A clicks, see SendGamepadButton)
 	switch (button)
 	{
 		case SDL_GAMEPAD_BUTTON_DPAD_UP:        return InputKey::Up;
 		case SDL_GAMEPAD_BUTTON_DPAD_DOWN:      return InputKey::Down;
 		case SDL_GAMEPAD_BUTTON_DPAD_LEFT:      return InputKey::Left;
 		case SDL_GAMEPAD_BUTTON_DPAD_RIGHT:     return InputKey::Right;
-		case SDL_GAMEPAD_BUTTON_SOUTH:          return InputKey::Enter;
-		case SDL_GAMEPAD_BUTTON_EAST:           return InputKey::Backspace;
-		case SDL_GAMEPAD_BUTTON_WEST:           return InputKey::Space;
-		case SDL_GAMEPAD_BUTTON_NORTH:          return InputKey::Escape;
-		case SDL_GAMEPAD_BUTTON_START:          return InputKey::Enter;
+		case SDL_GAMEPAD_BUTTON_EAST:           return InputKey::Escape;
+		case SDL_GAMEPAD_BUTTON_WEST:           return InputKey::Backspace;
+		case SDL_GAMEPAD_BUTTON_NORTH:          return InputKey::Enter;
 		case SDL_GAMEPAD_BUTTON_BACK:           return InputKey::Escape;
 		case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:  return InputKey::Tab;
 		case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER: return InputKey::Tab;

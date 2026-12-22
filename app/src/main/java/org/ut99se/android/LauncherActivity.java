@@ -85,6 +85,14 @@ public class LauncherActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(pad, pad, pad, pad);
+        // Android 15+ draws apps edge to edge: keep the content clear of the status and navigation bars
+        root.setOnApplyWindowInsetsListener((v, insets) -> {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                android.graphics.Insets bars = insets.getInsets(android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                v.setPadding(pad + bars.left, pad + bars.top, pad + bars.right, pad + bars.bottom);
+            }
+            return insets;
+        });
         root.setBackgroundColor(Color.rgb(18, 18, 22));
 
         TextView title = new TextView(this);
@@ -144,6 +152,11 @@ public class LauncherActivity extends Activity {
         prefsRow.addView(uiScale, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         prefsRow.addView(opacity, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
         root.addView(prefsRow);
+
+        Button gamepad = new Button(this);
+        gamepad.setText(settings.gamepadLabel());
+        gamepad.setOnClickListener(v -> askGamepadSettings(gamepad));
+        root.addView(gamepad);
 
         ScrollView scroll = new ScrollView(this);
         gameList = new LinearLayout(this);
@@ -459,7 +472,71 @@ public class LauncherActivity extends Activity {
         return out.toString();
     }
 
+    /** Gamepad look speed and deadzone, as two sliders. */
+    private void askGamepadSettings(Button button) {
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(dp(20), dp(8), dp(20), 0);
+        TextView lookLabel = new TextView(this);
+        android.widget.SeekBar look = new android.widget.SeekBar(this);
+        look.setMax(25); // 0.5x .. 3.0x in tenths
+        look.setProgress(settings.gamepadLookSpeed() - 5);
+        TextView zoneLabel = new TextView(this);
+        android.widget.SeekBar zone = new android.widget.SeekBar(this);
+        zone.setMax(40); // 5% .. 45%
+        zone.setProgress(settings.gamepadDeadzone() - 5);
+        Runnable labels = () -> {
+            lookLabel.setText(String.format(java.util.Locale.ROOT, "Velocidad de la vista (stick derecho): %.1fx", (look.getProgress() + 5) / 10f));
+            zoneLabel.setText("Zona muerta de los sticks: " + (zone.getProgress() + 5) + "%");
+        };
+        android.widget.SeekBar.OnSeekBarChangeListener update = new android.widget.SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(android.widget.SeekBar s, int p, boolean user) { labels.run(); }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar s) {}
+            @Override public void onStopTrackingTouch(android.widget.SeekBar s) {}
+        };
+        look.setOnSeekBarChangeListener(update);
+        zone.setOnSeekBarChangeListener(update);
+        labels.run();
+        TextView note = new TextView(this);
+        note.setText("Botones: RT disparo, LT disparo alterno, A saltar, B agacharse, RB/LB arma siguiente/anterior, "
+                + "X usar objeto, Y chat, Select marcador, Start menú. Se escriben en el User.ini de cada juego "
+                + "solo donde no los cambiaste tú.");
+        note.setTextColor(Color.GRAY);
+        note.setPadding(0, dp(12), 0, 0);
+        form.addView(lookLabel);
+        form.addView(look);
+        form.addView(zoneLabel);
+        form.addView(zone);
+        form.addView(note);
+        new AlertDialog.Builder(this)
+                .setTitle("Gamepad")
+                .setView(form)
+                .setPositiveButton("Guardar", (d, which) -> {
+                    settings.setGamepadLookSpeed(look.getProgress() + 5);
+                    settings.setGamepadDeadzone(zone.getProgress() + 5);
+                    button.setText(settings.gamepadLabel());
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
+    }
+
+    /** The gamepad bindings, once per game (later changes in the game's own menus stay). */
+    private void applyGamepadProfile(GameInstall game) {
+        String key = game.root.getAbsolutePath();
+        if (settings.gamepadProfileApplied(key)) return;
+        try {
+            int changed = GamepadProfile.apply(game.root);
+            if (changed >= 0) {
+                settings.setGamepadProfileApplied(key);
+                android.util.Log.i("UT99SE", "Gamepad bindings: " + changed + " written to " + key + "/System (SE-User.ini, User.ini)");
+            }
+        } catch (java.io.IOException e) {
+            android.util.Log.w("UT99SE", "Could not write the gamepad bindings", e);
+        }
+    }
+
     private void launch(GameInstall game, String url) {
+        applyGamepadProfile(game);
         //noinspection ResultOfMethodCallIgnored
         paths.errorFile.delete();
         //noinspection ResultOfMethodCallIgnored
@@ -469,6 +546,8 @@ public class LauncherActivity extends Activity {
         intent.putExtra(GameActivity.EXTRA_GAME_DIR, game.root.getAbsolutePath());
         intent.putExtra(GameActivity.EXTRA_UI_SCALE, settings.uiScale());
         intent.putExtra(GameActivity.EXTRA_OVERLAY_OPACITY, settings.overlayOpacity());
+        intent.putExtra(GameActivity.EXTRA_GAMEPAD_LOOK, settings.gamepadLookSpeed());
+        intent.putExtra(GameActivity.EXTRA_GAMEPAD_DEADZONE, settings.gamepadDeadzone());
         startActivity(intent);
     }
 

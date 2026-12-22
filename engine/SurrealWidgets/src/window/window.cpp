@@ -6,6 +6,20 @@
 #include "window/sdlnativehandle.h"
 #include "core/widget.h"
 #include <stdexcept>
+#include <atomic>
+#include <algorithm>
+
+// Analog movement stick (-1..1, x right, y down) that the game reads every frame: the gamepad's
+// left stick (set by the backend that reads gamepads) plus the Android touch overlay's stick.
+static std::atomic<float> GamepadMoveX{ 0.0f }, GamepadMoveY{ 0.0f }, TouchMoveX{ 0.0f }, TouchMoveY{ 0.0f };
+
+extern "C" void SurrealWidgets_SetGamepadMoveStick(float x, float y) { GamepadMoveX = x; GamepadMoveY = y; }
+extern "C" void SurrealWidgets_SetTouchMoveStick(float x, float y) { TouchMoveX = x; TouchMoveY = y; }
+extern "C" void SurrealWidgets_GetMoveStick(float* x, float* y)
+{
+	*x = std::clamp(GamepadMoveX.load() + TouchMoveX.load(), -1.0f, 1.0f);
+	*y = std::clamp(GamepadMoveY.load() + TouchMoveY.load(), -1.0f, 1.0f);
+}
 
 std::unique_ptr<DisplayWindow> DisplayWindow::Create(DisplayWindowHost* windowHost, WidgetType type, DisplayWindow* owner, RenderAPI renderAPI)
 {

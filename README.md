@@ -53,11 +53,11 @@ Unreal Gold.
 - **Interfaz escalada.** Los menús UWindow se escalan automáticamente (2x a 1080p). Hay ajuste manual
   en el launcher: Auto, 1x, 2x, 3x, 4x.
 - **Controles táctiles:**
-  - stick virtual para moverse y arrastre para mirar;
+  - stick virtual analógico para moverse y arrastre para mirar;
   - botones FIRE, ALT, JUMP, DUCK, NEXT (siguiente arma), CHAT, CON (consola) y MENU;
   - los botones se ubican sin tapar el HUD de UT ni de Unreal y respetan el notch;
   - en los menús, el toque funciona como mouse;
-  - los controles se ocultan si se conecta un gamepad o un mouse.
+  - los controles se ocultan si se conecta un gamepad o un mouse externo.
 - **Teclado en pantalla** para el chat (`say`), la consola de UWindow y los campos de texto de los
   menús.
 - **Memoria estable en partidas largas.** Los actores destruidos (proyectiles, efectos, decals) se
@@ -67,7 +67,10 @@ Unreal Gold.
   así que los `.ini` ahora se escriben cada vez que el juego llama a `SaveConfig` (por ejemplo, al
   empezar una partida desde Practice Session), no solo al salir.
 - **Botón Atrás de Android** = Escape: abre y cierra el menú del juego.
-- **Gamepad** (SDL3): sticks, gatillos y botones mapeados. Todavía sin probar con un control real.
+- **Gamepad** (SDL3), el mismo esquema en UT y Unreal Gold: stick izquierdo analógico para moverse,
+  stick derecho para mirar, RT disparo, LT disparo alterno, A saltar, B agacharse, RB/LB cambiar de
+  arma, Start menú y Select marcador. Se configura sin pisar tus cambios en `User.ini`, y la velocidad
+  de la vista y la zona muerta se ajustan en el launcher. Detalles en [docs/controls.md](docs/controls.md).
 
 ## Errores conocidos y pendientes
 

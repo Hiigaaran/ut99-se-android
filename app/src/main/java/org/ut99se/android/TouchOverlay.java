@@ -22,7 +22,7 @@ import org.libsdl.app.SDLActivity;
  * On-screen controls drawn over SDLSurface.
  *
  * In game (the engine has the cursor locked):
- *   left half   = floating virtual stick -> W/A/S/D
+ *   left half   = floating analog stick -> the joystick's JoyX/JoyY axes (nativeMoveStick)
  *   right half  = drag -> relative mouse look
  *   buttons     = Fire (left mouse, hold), AltFire (right mouse), Jump (Space),
  *                 Duck (C), Next weapon (mouse wheel down), Chat (T), Console (`)
@@ -30,7 +30,7 @@ import org.libsdl.app.SDLActivity;
  *
  * In menus (cursor unlocked) every touch outside the Menu button is passed through to
  * SDLSurface, so SDL's touch -> mouse emulation keeps working for UWindow menus.
- * The overlay hides itself while a physical gamepad or mouse is connected.
+ * The overlay hides itself while an external gamepad or mouse is connected.
  */
 public class TouchOverlay extends View implements InputManager.InputDeviceListener {
 
@@ -41,6 +41,7 @@ public class TouchOverlay extends View implements InputManager.InputDeviceListen
     private static native void nativeLook(int dx, int dy);
     private static native void nativeMouseButton(int button, boolean down);
     private static native void nativeMouseWheel(int direction);
+    private static native void nativeMoveStick(float x, float y);
 
     private static final int SDL_BUTTON_LEFT = 1;
     private static final int SDL_BUTTON_RIGHT = 3;
@@ -79,9 +80,7 @@ public class TouchOverlay extends View implements InputManager.InputDeviceListen
     private int stickPointer = -1;
     private float stickCenterX, stickCenterY, stickX, stickY, stickRadius;
     private int safeLeft, safeRight;
-    private final boolean[] moveKeysDown = new boolean[4]; // W S A D
-    private static final int[] MOVE_KEYCODES = {
-            KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_D };
+    private float sentStickX, sentStickY;
 
     // Look zone: pointer id -> last position
     private final SparseArray<float[]> lookPointers = new SparseArray<>();
@@ -380,7 +379,7 @@ public class TouchOverlay extends View implements InputManager.InputDeviceListen
         }
         if (id == stickPointer) {
             stickPointer = -1;
-            setMoveKeys(false, false, false, false);
+            setMoveStick(0f, 0f);
             invalidate();
         }
         lookPointers.remove(id);
@@ -395,19 +394,21 @@ public class TouchOverlay extends View implements InputManager.InputDeviceListen
         }
         stickX = stickCenterX + dx;
         stickY = stickCenterY + dy;
-        float dz = STICK_DEADZONE * stickRadius;
-        setMoveKeys(dy < -dz, dy > dz, dx < -dz, dx > dz);
+        // Analog, with a deadzone; full speed from 80% of the radius out
+        float len2 = (float) Math.sqrt(dx * dx + dy * dy) / stickRadius;
+        float mag = len2 < STICK_DEADZONE ? 0f : Math.min((len2 - STICK_DEADZONE) / (0.8f - STICK_DEADZONE), 1f);
+        float nx = len2 > 0f ? dx / stickRadius / len2 * mag : 0f;
+        float ny = len2 > 0f ? dy / stickRadius / len2 * mag : 0f;
+        setMoveStick(nx, ny);
         invalidate();
     }
 
-    private void setMoveKeys(boolean w, boolean s, boolean a, boolean d) {
-        boolean[] wanted = { w, s, a, d };
-        for (int i = 0; i < 4; i++) {
-            if (wanted[i] != moveKeysDown[i]) {
-                moveKeysDown[i] = wanted[i];
-                sendKey(MOVE_KEYCODES[i], wanted[i]);
-            }
-        }
+    private void setMoveStick(float x, float y) {
+        if (x == sentStickX && y == sentStickY)
+            return;
+        sentStickX = x;
+        sentStickY = y;
+        callNative(() -> nativeMoveStick(x, y));
     }
 
     private void look(float dx, float dy) {
@@ -457,7 +458,7 @@ public class TouchOverlay extends View implements InputManager.InputDeviceListen
             }
         }
         stickPointer = -1;
-        setMoveKeys(false, false, false, false);
+        setMoveStick(0f, 0f);
         lookPointers.clear();
     }
 
@@ -486,9 +487,12 @@ public class TouchOverlay extends View implements InputManager.InputDeviceListen
 
     private void updateExternalInput() {
         boolean found = false;
+        String foundName = null;
         for (int deviceId : InputDevice.getDeviceIds()) {
             InputDevice dev = InputDevice.getDevice(deviceId);
-            if (dev == null || dev.isVirtual())
+            // Only devices plugged in or paired: phones list built-in ones too (Samsung's
+            // "sec_touchpad" reports itself as a mouse and kept the controls hidden).
+            if (dev == null || dev.isVirtual() || !dev.isExternal())
                 continue;
             int sources = dev.getSources();
             boolean gamepad = (sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
@@ -497,6 +501,7 @@ public class TouchOverlay extends View implements InputManager.InputDeviceListen
                     && (sources & InputDevice.SOURCE_TOUCHSCREEN) != InputDevice.SOURCE_TOUCHSCREEN;
             if (gamepad || mouse) {
                 found = true;
+                foundName = dev.getName();
                 break;
             }
         }
@@ -504,7 +509,7 @@ public class TouchOverlay extends View implements InputManager.InputDeviceListen
             externalInput = found;
             if (found)
                 releaseGameplayInput();
-            Log.i(TAG, "Touch overlay " + (found ? "hidden (gamepad/mouse connected)" : "shown"));
+            Log.i(TAG, "Touch overlay " + (found ? "hidden (gamepad/mouse connected: " + foundName + ")" : "shown"));
             invalidate();
         }
     }

@@ -1,5 +1,7 @@
 
 #include "Precomp.h"
+
+extern "C" void SurrealWidgets_GetMoveStick(float* x, float* y); // SurrealWidgets SDL3 backend
 #include "Engine.h"
 #include "Utils/File.h"
 #include "Utils/StrTools.h"
@@ -2618,6 +2620,22 @@ void Engine::TickWindow()
 	InputEvent(IK_MouseY, IST_Axis, 0);
 
 	GameWindow::ProcessEvents();
+
+	// Analog movement stick (gamepad left stick, Android touch stick) as the joystick's JoyX/JoyY
+	// axes, sent every frame like UE1 reads a joystick. 188 at full deflection matches the
+	// keyboard with the stock bindings (JoyX=Axis aStrafe Speed=2 vs Left=StrafeLeft, Speed=300).
+	{
+		float stickX = 0.0f, stickY = 0.0f;
+		SurrealWidgets_GetMoveStick(&stickX, &stickY);
+		int joyX = (int)std::lround(stickX * 188.0f);
+		int joyY = (int)std::lround(-stickY * 188.0f);
+		if (joyX != 0 || lastJoyX != 0)
+			InputEvent(IK_JoyX, IST_Axis, joyX);
+		if (joyY != 0 || lastJoyY != 0)
+			InputEvent(IK_JoyY, IST_Axis, joyY);
+		lastJoyX = joyX;
+		lastJoyY = joyY;
+	}
 
 	if (MouseMoveX != 0 || MouseMoveY != 0)
 	{

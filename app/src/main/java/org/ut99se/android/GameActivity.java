@@ -29,6 +29,8 @@ public class GameActivity extends SDLActivity {
     static final String EXTRA_UI_SCALE = "uiScale";
     static final String EXTRA_OVERLAY_OPACITY = "overlayOpacity";
     static final String EXTRA_NET_DEBUG = "netDebug";
+    static final String EXTRA_GAMEPAD_LOOK = "gamepadLook";
+    static final String EXTRA_GAMEPAD_DEADZONE = "gamepadDeadzone";
 
     private static final String TAG = "UT99SE";
 
@@ -45,6 +47,9 @@ public class GameActivity extends SDLActivity {
             String uiScale = getIntent().getStringExtra(EXTRA_UI_SCALE);
             if (uiScale != null && !uiScale.equals("auto")) Os.setenv("SURREAL_UI_SCALE", uiScale, true);
             else Os.unsetenv("SURREAL_UI_SCALE");
+            // Gamepad right stick speed and stick deadzone (sdl3_display_window.cpp)
+            Os.setenv("SURREAL_GAMEPAD_LOOK_SENSITIVITY", String.valueOf(getIntent().getIntExtra(EXTRA_GAMEPAD_LOOK, 10) / 10f), true);
+            Os.setenv("SURREAL_GAMEPAD_DEADZONE", String.valueOf(getIntent().getIntExtra(EXTRA_GAMEPAD_DEADZONE, 20) / 100f), true);
             // Development aid: logs replication data of the player's class (adb only, see docs/multiplayer.md).
             String netDebug = getIntent().getStringExtra(EXTRA_NET_DEBUG);
             if (netDebug != null) Os.setenv("SURREAL_NETDEBUG", netDebug, true);
@@ -93,8 +98,13 @@ public class GameActivity extends SDLActivity {
      */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK
-                && (event.getSource() & InputDevice.SOURCE_MOUSE) != InputDevice.SOURCE_MOUSE) {
+        // Not for a gamepad's B button, which some controllers also send as Back: SDL reads the
+        // pad itself (B = Duck in game, Escape in menus).
+        int source = event.getSource();
+        boolean fromPad = (source & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                || (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK && !fromPad
+                && (source & InputDevice.SOURCE_MOUSE) != InputDevice.SOURCE_MOUSE) {
             try {
                 lastBackEscape = SystemClock.uptimeMillis();
                 if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0)

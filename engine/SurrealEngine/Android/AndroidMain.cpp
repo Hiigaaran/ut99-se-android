@@ -155,3 +155,13 @@ int main(int argc, char** argv)
 	__android_log_print(ANDROID_LOG_INFO, "SurrealEngine", "GameApp::main returned %d", result);
 	return result;
 }
+
+// The touch overlay's movement stick, -1..1 (x right, y down). The game reads it every frame
+// with the gamepad's left stick as the joystick's JoyX/JoyY axes, so it moves the player whatever
+// keys User.ini binds (UT 436's stock User.ini leaves W, A and D unbound).
+extern "C" void SurrealWidgets_SetTouchMoveStick(float x, float y);
+
+extern "C" JNIEXPORT void JNICALL Java_org_ut99se_android_TouchOverlay_nativeMoveStick(JNIEnv*, jclass, jfloat x, jfloat y)
+{
+	SurrealWidgets_SetTouchMoveStick(x, y);
+}

@@ -46,6 +46,37 @@ final class Settings {
         prefs.edit().putInt(KEY_OVERLAY_OPACITY, value).apply();
     }
 
+    /** Gamepad right stick look speed, in tenths (10 = the engine's default). */
+    int gamepadLookSpeed() {
+        return prefs.getInt("gamepadLook", 10);
+    }
+
+    void setGamepadLookSpeed(int tenths) {
+        prefs.edit().putInt("gamepadLook", tenths).apply();
+    }
+
+    /** Gamepad stick deadzone in percent of full deflection. */
+    int gamepadDeadzone() {
+        return prefs.getInt("gamepadDeadzone", 20);
+    }
+
+    void setGamepadDeadzone(int percent) {
+        prefs.edit().putInt("gamepadDeadzone", percent).apply();
+    }
+
+    String gamepadLabel() {
+        return "Gamepad: vista " + String.format(java.util.Locale.ROOT, "%.1f", gamepadLookSpeed() / 10f) + "x, zona " + gamepadDeadzone() + "%";
+    }
+
+    /** True once the gamepad bindings went into this game's User.ini (GamepadProfile). */
+    boolean gamepadProfileApplied(String gameRoot) {
+        return prefs.getBoolean("gamepadProfile2:" + gameRoot, false);
+    }
+
+    void setGamepadProfileApplied(String gameRoot) {
+        prefs.edit().putBoolean("gamepadProfile2:" + gameRoot, true).apply();
+    }
+
     /** Last server address typed in the connect dialog ("host:port"). */
     String server() {
         return prefs.getString(KEY_SERVER, "");

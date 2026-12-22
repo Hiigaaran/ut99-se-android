@@ -100,7 +100,8 @@ public:
 	bool GetNetPackages(std::string& error);
 	void ShowProgressMessage(const std::string& title, const std::string& text);
 	std::string netFailure;
-	std::string netFailCode; // NEEDPW or WRONGPW when the server wants a password
+	std::string netFailCode;
+	int lastJoyX = 0, lastJoyY = 0; // movement stick sent last frame (UpdateInput) // NEEDPW or WRONGPW when the server wants a password
 	std::string netDropped; // the connection broke during the game: go back to the menu
 	UnrealURL netJoinURL;   // the server address and options of the current network game
 	void JoinServer(UnrealURL url, bool serverTravel = false);

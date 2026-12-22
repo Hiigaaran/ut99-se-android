@@ -79,6 +79,7 @@ public:
 	void SendGamepadButton(SDL_GamepadButton button, bool down);
 	void UpdateGamepadDigitalAxes();
 	void ReleaseGamepadInputs();
+	void SetMenuClick(bool down);
 	Point GetCursorPos();
 	static void OnGamepadEvent(const SDL_Event& event);
 	static void UpdateGamepadLook();
