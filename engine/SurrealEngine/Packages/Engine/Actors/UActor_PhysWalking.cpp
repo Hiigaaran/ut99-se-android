@@ -238,9 +238,11 @@ void UActor::TickWalking(float elapsed)
 
 					}
 				}
-				else if (hit.Normal.z < 0.2f && hit.Normal.z > -0.2f)
+				else if (hit.Normal.z < 0.7071f)
 				{
-					// We hit a wall
+					// We hit a wall: anything too steep to walk on. Only near-vertical surfaces
+					// (|normal z| < 0.2) counted before, so a ledge edge or a steep bank gave no HitWall
+					// and no slide: a bot walking into it never adjusted (jump or go around) and stayed put.
 					FireHitWall(hit);
 
 					vec3 alignedDelta = (moveDelta - hit.Normal * dot(moveDelta, hit.Normal)) * (1.0f - hit.Fraction);

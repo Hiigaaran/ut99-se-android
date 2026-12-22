@@ -10,7 +10,10 @@
 
 void UPawn::Tick(float elapsed)
 {
-	MoveTimer() -= std::max(MoveTimer() - elapsed, 0.0f);
+	// The move timer counts down every tick, and a latent move ends when it runs out. This read
+	// MoveTimer -= max(MoveTimer - elapsed, 0), which leaves it at one frame's time forever: a
+	// bot whose move could not finish (blocked, or circling its target) stood there for good.
+	MoveTimer() -= elapsed;
 
 	if (StateFrame)
 	{

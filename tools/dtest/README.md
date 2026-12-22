@@ -27,3 +27,13 @@ SurrealEngine, y así se pueden comparar caso por caso.
 - SurrealEngine en Android: copia `DTest.u` a `System/` del juego y arranca el mapa con
   `?Mutator=DTest.DTMutator`. Las líneas salen en logcat.
 - Para comparar: `python compare.py original.txt surreal.txt`.
+
+## DTBots: bots atascados
+
+`DTBots` agrega 4 bots y cuenta, durante 4 minutos, los segundos en que cada bot no avanzó. Separa
+los segundos sin enemigo a la vista, que miden la navegación. Al final escribe
+`DTBOTS summary ... roamStuckPct=... pickups=... kills=...`, y por cada segundo atascado una línea
+`DTBOTS stuck` con el estado, el `MoveTarget` y la física del bot.
+
+- Original: `UCC server "DM-Deck16][?Game=Botpack.DeathMatchPlus?Mutator=DTest.DTBots" -multihome=127.0.0.1`
+- SurrealEngine: `DM-Deck16][?Game=Botpack.DeathMatchPlus?Mutator=DTest.DTBots?SpectatorOnly=1`

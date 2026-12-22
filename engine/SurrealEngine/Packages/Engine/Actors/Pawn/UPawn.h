@@ -1,9 +1,11 @@
 #pragma once
 
 #include "Packages/Engine/Actors/UActor.h"
+#include <unordered_map>
 
 class USound;
 class UNavigationPoint;
+class LevelReachSpec;
 class UWeapon;
 class UInventory;
 class UDecal;
@@ -62,7 +64,12 @@ public:
 
 	UActor* PathSpecialHandling(const Array<UNavigationPoint*>& points);
 	UNavigationPoint* SetRouteCache(const Array<UNavigationPoint*>& points);
-	std::pair<Array<UNavigationPoint*>, int32_t> FindPathToEndPoint(UNavigationPoint* start, int maxNodes);
+	struct PathNodeInfo { int64_t cost = 0; UNavigationPoint* prev = nullptr; };
+	typedef std::unordered_map<UNavigationPoint*, PathNodeInfo> PathSearchResult;
+	Array<UNavigationPoint*> FindStartNavPoints(int maxPoints);
+	bool CanUseReachSpec(const LevelReachSpec& spec);
+	PathSearchResult SearchPaths(UNavigationPoint* goal);
+	Array<UNavigationPoint*> ExtractPath(const PathSearchResult& search, UNavigationPoint* goal);
 
 	void ClearPaths();
 	UObject* FindRandomDest();

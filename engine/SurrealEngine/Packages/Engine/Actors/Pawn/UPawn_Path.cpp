@@ -10,6 +10,9 @@
 #include "VM/ScriptCall.h"
 #include "Utils/Logger.h"
 #include "Engine.h"
+#include <queue>
+#include <set>
+#include <unordered_map>
 
 UNavigationPoint* UPawn::SetRouteCache(const Array<UNavigationPoint*>& points)
 {
@@ -63,111 +66,151 @@ UActor* UPawn::PathSpecialHandling(const Array<UNavigationPoint*>& bestPath)
 #endif
 }
 
-std::pair<Array<UNavigationPoint*>, int32_t> UPawn::FindPathToEndPoint(UNavigationPoint* start, int maxNodes)
+// Route finding over the level's reach specs (the paths the editor built between nav points).
+//
+// A search starts at the nav points this pawn can walk to directly, each at the cost of the walk
+// there, and runs Dijkstra over the specs this pawn can use: every step costs the spec's length plus
+// the cost of the nav point it reaches (ExtraCost, or what SpecialCost said in ClearPaths).
+//
+// This replaces a breadth-first walk from the goal that had three faults: it ignored the walk from
+// the pawn to the first nav point and every nav point's cost, it stopped after 1000 steps, and when
+// the goal could not be reached it still reported a route of length 0, which made
+// FindBestInventoryPath pick an item there was no way to (the bot then stood and waited).
+
+Array<UNavigationPoint*> UPawn::FindStartNavPoints(int maxPoints)
 {
-	if ((start->bPlayerOnly() && !bIsPlayer()))
-		return { {}, 0 };
-
-	// If we can already reach the end point, just go there directly
-	if (start->bEndPoint())
-		return { { start }, 0 };
-
-	struct Step
+	// Nearest first, so the route starts where the pawn is rather than at whichever reachable nav
+	// point comes first in the level's list
+	std::vector<std::pair<float, UNavigationPoint*>> candidates;
+	for (UNavigationPoint* navPoint = Level()->NavigationPointList(); navPoint; navPoint = navPoint->nextNavigationPoint())
 	{
-		UNavigationPoint* navpoint;
-		int prev;
-		int32_t distance;
-	};
+		if (navPoint->bPlayerOnly() && !bIsPlayer())
+			continue;
+		vec3 d = navPoint->Location() - Location();
+		float distSqr = dot(d, d);
+		if (distSqr > 1200.0f * 1200.0f)
+			continue;
+		candidates.push_back({ distSqr, navPoint });
+	}
+	std::sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
 
-	std::unordered_map<UNavigationPoint*, int32_t> shortestDistance;
-	std::set<int> visited;
-	Array<Step> steps;
-	Array<size_t> stepEnds;
+	Array<UNavigationPoint*> points;
+	int tests = 0;
+	for (auto& c : candidates)
+	{
+		if ((int)points.size() >= maxPoints || tests >= maxPoints * 3)
+			break;
+		tests++;
+		if (ActorReachable(c.second))
+			points.push_back(c.second);
+	}
+	return points;
+}
+
+bool UPawn::CanUseReachSpec(const LevelReachSpec& spec)
+{
+	if (spec.bPruned || !spec.startActor || !spec.endActor)
+		return false;
+	if (spec.collisionRadius < (int)CollisionRadius() || spec.collisionHeight < (int)CollisionHeight())
+		return false;
+	if (spec.endActor->bPlayerOnly() && !bIsPlayer())
+		return false;
+
+	// The spec says how it is travelled; the pawn must be able to do all of it
+	int canDo = 0;
+	if (bCanWalk()) canDo |= R_WALK;
+	if (bCanFly()) canDo |= R_FLY;
+	if (bCanSwim()) canDo |= R_SWIM;
+	if (bCanJump()) canDo |= R_JUMP;
+	if (bCanOpenDoors()) canDo |= R_DOOR;
+	if (bCanDoSpecial()) canDo |= R_SPECIAL;
+	if (bIsPlayer()) canDo |= R_PLAYERONLY;
+	return (spec.reachFlags & ~canDo) == 0;
+}
+
+UPawn::PathSearchResult UPawn::SearchPaths(UNavigationPoint* goal)
+{
+	PathSearchResult result;
 	const Array<LevelReachSpec>& reachSpecs = XLevel()->ReachSpecs;
+	const int64_t maxCost = 10000000;
 
-	int radius = (int)CollisionRadius();
-	int height = (int)CollisionHeight();
+	typedef std::pair<int64_t, UNavigationPoint*> QueueItem;
+	std::priority_queue<QueueItem, std::vector<QueueItem>, std::greater<QueueItem>> queue;
 
-	// Search through the nav node links until we find an end point
-
-	int prevStep = -1;
-	UNavigationPoint* current = start;
-	while (steps.size() < (size_t)maxNodes)
+	for (UNavigationPoint* navPoint : FindStartNavPoints(8))
 	{
-		if (!current->bEndPoint())
+		int64_t cost = (int64_t)length(navPoint->Location() - Location()) + std::max(navPoint->cost(), 0);
+		auto it = result.find(navPoint);
+		if (it == result.end() || cost < it->second.cost)
 		{
-			for (int specIndex : current->upstreamPaths())
-			{
-				if (specIndex < 0 || (size_t)specIndex >= reachSpecs.size())
-					break;
-				const LevelReachSpec& reachSpec = reachSpecs[specIndex];
-
-				// Note: startActor instead of endActor because upstreamPaths is the reverse travel direction
-				UNavigationPoint* endActor = reachSpec.startActor;
-
-				if (reachSpec.collisionRadius < radius || reachSpec.collisionHeight < height || reachSpec.bPruned)
-					continue; // Skip nav node links that we can't pass through
-
-				if (endActor->bPlayerOnly() && !bIsPlayer())
-					continue; // Skip nav nodes only for the player if we aren't one
-
-				// To do: check reachFlags
-
-				// How far have we travelled so far?
-				int32_t distance = reachSpec.distance;
-				if (prevStep >= 0)
-					distance += steps[prevStep].distance;
-
-				// Is this distance shorter than last time we reached this point?
-				int32_t& pointDistance = shortestDistance[endActor];
-				if (pointDistance == 0 || distance < pointDistance)
-				{
-					// Yes. Track this path and reject any future paths going through here that are longer.
-					pointDistance = distance;
-					if (endActor->bEndPoint())
-						stepEnds.push_back(steps.size());
-					steps.push_back({ .navpoint = endActor, .prev = prevStep, .distance = distance });
-				}
-			}
+			result[navPoint] = { cost, nullptr };
+			queue.push({ cost, navPoint });
 		}
+	}
 
-		prevStep++;
-		if (prevStep == steps.size())
+	std::set<UNavigationPoint*> done;
+	while (!queue.empty())
+	{
+		auto [cost, navPoint] = queue.top();
+		queue.pop();
+		if (!done.insert(navPoint).second)
+			continue;
+		if (navPoint == goal)
 			break;
 
-		current = steps[prevStep].navpoint;
+		for (int specIndex : navPoint->Paths())
+		{
+			if (specIndex < 0 || (size_t)specIndex >= reachSpecs.size())
+				break;
+			const LevelReachSpec& spec = reachSpecs[specIndex];
+			if (spec.startActor != navPoint || !CanUseReachSpec(spec))
+				continue;
+
+			UNavigationPoint* next = spec.endActor;
+			int64_t nextCost = cost + std::max(spec.distance, 1) + std::max(next->cost(), 0);
+			if (nextCost >= maxCost)
+				continue;
+			auto it = result.find(next);
+			if (it == result.end() || nextCost < it->second.cost)
+			{
+				result[next] = { nextCost, navPoint };
+				queue.push({ nextCost, next });
+			}
+		}
 	}
+	return result;
+}
 
-	if (stepEnds.empty())
-		return { {}, 0 };
-
-	std::sort(stepEnds.begin(), stepEnds.end(), [&](size_t a, size_t b) { return steps[a].distance < steps[b].distance; });
-
-	// Extract the final path:
+Array<UNavigationPoint*> UPawn::ExtractPath(const PathSearchResult& search, UNavigationPoint* goal)
+{
 	Array<UNavigationPoint*> path;
-	int currentStep = (int)stepEnds.front();
-	while (currentStep >= 0)
+	auto it = search.find(goal);
+	if (it == search.end())
+		return path;
+
+	for (UNavigationPoint* p = goal; p; )
 	{
-		const Step& step = steps[currentStep];
-
-		// Skip path parts we already are touching
-		float minDist = (float)radius;
-		vec3 d = step.navpoint->Location() - Location();
-		float heightDiff = step.navpoint->Location().z - Location().z;
-		if (dot(d, d) < minDist * minDist && std::abs(heightDiff) < (float)height)
-		{
-			path.clear();
-		}
-		else
-		{
-			path.push_back(step.navpoint);
-		}
-
-		currentStep = step.prev;
+		path.push_back(p);
+		auto node = search.find(p);
+		p = (node != search.end()) ? node->second.prev : nullptr;
+		if (path.size() > 1000)
+			return {};
 	}
-	path.push_back(start);
+	std::reverse(path.begin(), path.end());
 
-	return { path, steps[stepEnds.front()].distance };
+	// Skip the nav points the pawn is already standing on
+	float radius = CollisionRadius();
+	float height = CollisionHeight();
+	size_t first = 0;
+	for (size_t i = 0; i + 1 < path.size(); i++)
+	{
+		vec3 d = path[i]->Location() - Location();
+		if (d.x * d.x + d.y * d.y < radius * radius && std::abs(d.z) < height)
+			first = i + 1;
+	}
+	if (first > 0)
+		path.erase(path.begin(), path.begin() + first);
+	return path;
 }
 
 void UPawn::ClearPaths()
@@ -187,24 +230,10 @@ void UPawn::ClearPaths()
 
 UObject* UPawn::FindRandomDest()
 {
-	// Find initial navpoints reachable from our location
-	int maxActorReachableCalls = 8; // upper bound for how expensive this can get
-	vec3 eyePos = Location();
-	eyePos.z += BaseEyeHeight();
+	// Find initial navpoints reachable from our location, nearest first
 	std::vector<UNavigationPoint*> reachablePoints;
-	for (UNavigationPoint* navPoint = Level()->NavigationPointList(); navPoint && reachablePoints.size() < maxActorReachableCalls; navPoint = navPoint->nextNavigationPoint())
+	for (UNavigationPoint* navPoint : FindStartNavPoints(8))
 	{
-		if (navPoint->bPlayerOnly() && !bIsPlayer())
-			continue; // Skip nav nodes only for the player if we aren't one
-
-		float maxDist = 1000.0;
-		vec3 d = navPoint->Location() - Location();
-		if (dot(d, d) > maxDist * maxDist)
-			continue; // Ignore things too far away
-
-		if (!ActorReachable(navPoint))
-			continue;
-
 		navPoint->bEndPoint() = true;
 		reachablePoints.push_back(navPoint);
 	}
@@ -214,8 +243,6 @@ UObject* UPawn::FindRandomDest()
 
 	// Add all navpoints reachable via reachspecs from what we can already reached
 	const Array<LevelReachSpec>& reachSpecs = XLevel()->ReachSpecs;
-	int radius = (int)CollisionRadius();
-	int height = (int)CollisionHeight();
 	for (size_t i = 0; i < reachablePoints.size(); i++)
 	{
 		UNavigationPoint* navPoint = reachablePoints[i];
@@ -229,13 +256,8 @@ UObject* UPawn::FindRandomDest()
 			if (reachSpec.endActor->bEndPoint())
 				continue; // Already processed
 
-			if (reachSpec.collisionRadius < radius || reachSpec.collisionHeight < height || reachSpec.bPruned)
-				continue; // Skip nav node links that we can't pass through
-
-			if (reachSpec.endActor->bPlayerOnly() && !bIsPlayer())
-				continue; // Skip nav nodes only for the player if we aren't one
-
-			// To do: check reachFlags
+			if (!CanUseReachSpec(reachSpec))
+				continue; // Too narrow, player only, or travelled in a way we can't (fly, swim...)
 
 			reachSpec.endActor->bEndPoint() = true;
 			reachablePoints.push_back(reachSpec.endActor);
@@ -255,42 +277,22 @@ UObject* UPawn::FindPathTo(const vec3& aPoint, bool bSinglePath)
 
 bool UPawn::MarkReachableNavEndPoints()
 {
-	int maxActorReachableCalls = 8; // upper bound for how expensive this can get
-	int endPointsFound = 0;
 	for (UNavigationPoint* navPoint = Level()->NavigationPointList(); navPoint; navPoint = navPoint->nextNavigationPoint())
-	{
 		navPoint->bEndPoint() = false;
 
-		if (endPointsFound < maxActorReachableCalls)
-		{
-			if (navPoint->bPlayerOnly() && !bIsPlayer())
-				continue; // Skip nav nodes only for the player if we aren't one
-
-			float maxDist = 1000.0;
-			vec3 d = navPoint->Location() - Location();
-			if (dot(d, d) > maxDist * maxDist)
-				continue; // Ignore things too far away
-
-			if (!ActorReachable(navPoint))
-				continue;
-
-			navPoint->bEndPoint() = true;
-			endPointsFound++;
-		}
-	}
-
-	return endPointsFound > 0;
+	Array<UNavigationPoint*> points = FindStartNavPoints(8);
+	for (UNavigationPoint* navPoint : points)
+		navPoint->bEndPoint() = true;
+	return !points.empty();
 }
 
 UObject* UPawn::FindPathToward(UObject* anActor, bool singlePath)
 {
 	if (auto aNavPoint = UObject::TryCast<UNavigationPoint>(anActor))
 	{
-		if (!MarkReachableNavEndPoints())
+		if (IsInPathSpecialHandling)
 			return SetRouteCache({});
-		if (!IsInPathSpecialHandling)
-			return PathSpecialHandling(FindPathToEndPoint(aNavPoint, 1000).first);
-		return SetRouteCache({});
+		return PathSpecialHandling(ExtractPath(SearchPaths(aNavPoint), aNavPoint));
 	}
 	else if (auto actor = UObject::TryCast<UActor>(anActor))
 	{
@@ -338,16 +340,14 @@ UNavigationPoint* UPawn::FindClosestNavPoint(vec3 location)
 
 UObject* UPawn::FindBestInventoryPath(bool predictRespawns, float& outBestWeight)
 {
-	if (!MarkReachableNavEndPoints())
-	{
-		outBestWeight = 0.0f;
-		return SetRouteCache({});
-	}
+	// outBestWeight comes in as the least weight worth going for and goes out as the weight of the
+	// item chosen. One search gives the route cost to every nav point.
+	float minWeight = outBestWeight;
+	ClearPaths();
+	PathSearchResult search = SearchPaths(nullptr);
 
-	float bestWeight = 0.0f;
+	float bestWeight = minWeight;
 	UInventorySpot* bestSpot = nullptr;
-	Array<UNavigationPoint*> bestPath;
-
 	for (UNavigationPoint* navPoint = Level()->NavigationPointList(); navPoint; navPoint = navPoint->nextNavigationPoint())
 	{
 		auto invSpot = UObject::TryCast<UInventorySpot>(navPoint);
@@ -360,36 +360,30 @@ UObject* UPawn::FindBestInventoryPath(bool predictRespawns, float& outBestWeight
 		if (inv->GetStateName() != "PickUp")
 			continue;
 
+		auto node = search.find(invSpot);
+		if (node == search.end())
+			continue; // No way there
+
 		float desire = CallEvent(inv, "BotDesireability", { ExpressionValue::ObjectValue(this) }).ToFloat();
-		if (desire > 0.0f)
+		if (desire <= 0.0f)
+			continue;
+
+		float weight = desire / std::max((float)node->second.cost, 1.0f);
+		if (weight > bestWeight)
 		{
-			auto [path, pathDist] = FindPathToEndPoint(invSpot, 1000);
-
-			// To do: how to take path costs into account?
-			//int cost = 0;
-			//for (auto nav : path)
-			//	cost += nav->cost();
-
-			float distance = std::max((float)pathDist, 1.0f);
-			float weight = desire / distance;
-
-			if (!bestSpot || weight > bestWeight)
-			{
-				bestSpot = invSpot;
-				bestWeight = weight;
-				bestPath = std::move(path);
-			}
+			bestSpot = invSpot;
+			bestWeight = weight;
 		}
 	}
 
 	if (bestSpot)
 	{
-		outBestWeight = bestWeight;
-		return PathSpecialHandling(bestPath);
+		Array<UNavigationPoint*> path = ExtractPath(search, bestSpot);
+		if (!path.empty())
+		{
+			outBestWeight = bestWeight;
+			return PathSpecialHandling(path);
+		}
 	}
-	else
-	{
-		outBestWeight = 0.0f;
-		return SetRouteCache({});
-	}
+	return SetRouteCache({});
 }

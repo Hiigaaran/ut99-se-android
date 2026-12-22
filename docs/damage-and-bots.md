@@ -49,3 +49,57 @@ original antes de la corrección. Los fallos al apuntar a un costado con Ripper,
 geometría del juego original: esas armas disparan desde el costado de la pantalla.
 
 Para repetir la comparación, sigue `tools/dtest/README.md`.
+
+## Bots atascados o con malas rutas
+
+### Cómo se midió
+
+`tools/dtest/Classes/DTBots.uc` es un mutador propio. Agrega 4 bots, saca de juego al jugador local y,
+durante 4 minutos, mira a cada bot una vez por segundo. Cuenta un segundo «atascado» cuando el bot
+se movió menos de 64 unidades en los últimos 4 segundos. Separa los segundos sin enemigo a la vista
+(navegación pura) de los de combate. También cuenta los ítems recogidos y las muertes. Se corrió
+igual en el UT 436 del PC (servidor dedicado local) y en SurrealEngine (AVD, con `?SpectatorOnly=1`).
+
+### Causas encontradas (y corregidas)
+
+1. **El temporizador de movimiento nunca vencía.** `UPawn::Tick` hacía
+   `MoveTimer -= max(MoveTimer - elapsed, 0)`, que deja `MoveTimer` igual al tiempo de un cuadro
+   para siempre. Un movimiento que no podía terminar (bloqueado, o dando vueltas alrededor del
+   destino) no se cortaba nunca y el bot quedaba parado. Ahora `MoveTimer -= elapsed`.
+2. **La búsqueda de rutas elegía ítems a los que no hay camino.** `FindBestInventoryPath` daba a un
+   ítem sin ruta una distancia de 1 (el máximo peso posible), así que el bot lo elegía, no recibía
+   ruta y se quedaba esperando. La búsqueda tenía además otros problemas:
+   - ignoraba el tramo del bot al primer punto de navegación;
+   - ignoraba el costo de cada punto (`ExtraCost`/`SpecialCost`) y los tipos de reachspec
+     (volar, nadar, saltar, puertas);
+   - tomaba como inicio los primeros 8 puntos alcanzables en el orden de la lista del mapa, no los
+     más cercanos;
+   - se cortaba a los 1000 pasos.
+
+   Ahora la búsqueda es un Dijkstra desde los puntos alcanzables más cercanos, sumando el tramo
+   inicial y esos costos, y respetando lo que el pawn puede hacer. Hace una sola búsqueda para todos
+   los ítems y usa el `MinWeight` de entrada como umbral.
+3. **Chocar con un borde o una pendiente empinada no avisaba al bot.** Al caminar, solo las
+   superficies casi verticales (|normal z| < 0,2) disparaban `HitWall` y el deslizamiento. Un borde de
+   escalón o un talud empinado frenaba al bot sin `HitWall`, así que nunca llamaba a `PickWallAdjust`
+   (saltar o rodear). Ahora cuenta como pared toda superficie en la que no se puede caminar
+   (normal z < 0,7071).
+
+### Resultado
+
+| Mapa | Medida | UT original (PC) | SurrealEngine antes | SurrealEngine después |
+|---|---|---|---|---|
+| DM-Deck16][ | segundos atascado sin enemigo | 3 % | 77 % | 36 % (con la corrección 1 y 2; la 3 se midió solo en Turbine) |
+| DM-Deck16][ | distancia recorrida (u/s por bot) | 239 | 43 | 91 (con la corrección 1 y 2) |
+| DM-Turbine | segundos atascado sin enemigo | 1,5 % | 53 % (solo con la corrección 1 y 2) | 25 % |
+| DM-Turbine | ítems recogidos en 4 min | 230 | 132 (solo con la corrección 1 y 2) | 238 |
+
+### Pendiente
+
+Mejoró mucho, pero todavía no está a la par del original. Lo que queda está sobre todo en el combate
+y en la física de movimiento, no en las rutas:
+
+- **Bots colgados «cayendo».** Quedan en `PHYS_Falling` con velocidad casi cero, apoyados en un borde
+  sin aterrizar. Se vio en los estados `Retreating` y `FallingState`.
+- **Bots que retroceden contra una pared.** Siguen con aceleración, pero su velocidad es cero.
+- **Menos muertes que en el original.** En 4 minutos hubo 7 a 11 muertes, contra 24 en el PC.
