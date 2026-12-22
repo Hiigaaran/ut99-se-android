@@ -23,6 +23,8 @@ var Bot TrkBot[16];
 var float TrkFall[16];
 var int TrkLines[16];
 var int TrkTotal;
+var Pawn LastEnemyOf[16];
+var name LastStateOf[16];
 
 function PostBeginPlay()
 {
@@ -304,6 +306,15 @@ function int SlotOf(Bot B)
 }
 
 
+function int YawDiff(int A, int B)
+{
+	local int D;
+	D = (A - B) & 65535;
+	if ( D > 32768 )
+		D -= 65536;
+	return D;
+}
+
 function ProbePickup(Bot B)
 {
 	local Inventory Inv;
@@ -499,6 +510,15 @@ function Tick(float DeltaTime)
 		Samples++;
 		if ( B.Physics == PHYS_Swimming && B.Region.Zone.bPainZone && bStarted )
 			LogSwim(B);
+		if ( B.Enemy != None && B.Enemy != LastEnemyOf[i] )
+			Log("DTBOTS acquire "$B.PlayerReplicationInfo.PlayerName$" dist="$int(VSize(B.Enemy.Location - B.Location))$" los="$B.LineOfSightTo(B.Enemy)$" vis="$B.Enemy.Visibility$" sight="$int(B.SightRadius)$" pv="$B.PeripheralVision$" st="$B.GetStateName());
+		LastEnemyOf[i] = B.Enemy;
+		if ( B.GetStateName() != LastStateOf[i] )
+		{
+			if ( B.Enemy != None )
+				Log("DTBOTS trans "$LastStateOf[i]$" "$B.GetStateName()$" dist="$int(VSize(B.Enemy.Location - B.Location))$" los="$B.LineOfSightTo(B.Enemy)$" phys="$B.Physics$" rdy="$B.bReadyToAttack);
+			LastStateOf[i] = B.GetStateName();
+		}
 		ProbePickup(B);
 		Traveled += VSize(B.Location - OldLoc[i*4+3]);
 		if ( B.Enemy == None )
@@ -510,7 +530,10 @@ function Tick(float DeltaTime)
 			if ( B.bFire != 0 || B.bAltFire != 0 )
 				FireSamples++;
 			if ( B.Weapon != None && (B.Weapon.IsInState('NormalFire') || B.Weapon.IsInState('AltFiring')) )
+			{
 				WeaponFiringSamples++;
+				Log("DTBOTS firing wpn="$B.Weapon.Class.Name$" edist="$int(VSize(B.Enemy.Location - B.Location))$" los="$B.LineOfSightTo(B.Enemy)$" st="$B.GetStateName()$" skill="$B.Skill$" dyaw="$YawDiff(rotator(B.Enemy.Location - B.Location).Yaw, B.Rotation.Yaw)$" dview="$YawDiff(B.ViewRotation.Yaw, B.Rotation.Yaw)$" ddes="$YawDiff(B.DesiredRotation.Yaw, B.Rotation.Yaw)$" rr="$B.RotationRate.Yaw$" phys="$B.Physics);
+			}
 		}
 		if ( VSize(B.Location - OldLoc[i*4+0]) < 64 && B.Enemy == None )
 			RoamStuck++;

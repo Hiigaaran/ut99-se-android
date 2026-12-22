@@ -198,7 +198,49 @@ Con los arreglos 1 a 15 (4 bots, 4 minutos por corrida):
 | DM-Turbine | distancia recorrida (u/s por bot) | 200 a 208 | 141 a 160 | 169 |
 | DM-Turbine | impactos entre bots | 128 | 79 a 102 | 131 |
 
+### Combate: lo que se midió
+
+Mediciones en DM-Deck16][, con 4 bots, 4 minutos por corrida, con los arreglos 1 a 15. Los números de
+PC son del UT original 436.
+
+| Medida | UT original (PC) | SurrealEngine |
+|---|---|---|
+| Muertes entre bots | 18 a 28 | 9 a 21 |
+| Daño por segundo disparando: minigun | 20,1 | 5,4 |
+| Daño por segundo disparando: Shock Rifle | 13,4 | 4,7 |
+| Daño por segundo disparando: Enforcer | 11,1 | 6,6 |
+| Daño por segundo disparando: Flak Cannon | 24 | 43 |
+| Disparos sin línea de vista | 10 % | 23 % |
+| Desvío de la mirada al disparar (p90, 65536 = vuelta) | 1411 | 6965 |
+| Distancia al ver por primera vez a un enemigo (mediana) | 827 | 991 |
+| Disparos quieto (`RangedAttack`) a más de 1500 u | 4 a 7 % | 34 a 39 % |
+| Muertes en el ácido por corrida | 0 a 3 | 1 a 5 |
+
+Conclusiones:
+
+- Las armas de proyectil y el Flak hacen el daño que deben. Lo que falla son las armas de impacto
+  instantáneo (minigun, Shock, Enforcer), y por dos razones.
+- La primera: los bots disparan sin mirar al enemigo, casi siempre mientras caen o saltan
+  (`FallingState`) o lo persiguen (`Hunting`). Quietos (`RangedAttack`) apuntan bien.
+- La segunda: se quedan quietos disparando desde lejos (más de 1500 unidades) mucho más que en el
+  original. A esa distancia las armas instantáneas fallan más.
+- Las trazas con caja que usa `TacticalMove` para elegir hacia dónde moverse dan casi lo mismo en los
+  dos motores. Se probaron desde los 232 nodos de ruta del mapa, con `DTTrace`. Eso no es la causa.
+- Muertes en el ácido al empezar: en el S26 tres bots murieron en el ácido en el primer medio minuto.
+  Se repitió en el emulador con el inicio normal (espera de "listo", `DTStart`). Los bots aparecen
+  bien y en el primer medio minuto ninguno cayó al empezar. En las corridas largas el ácido mata 1 a 5
+  bots por corrida, contra 0 a 3 en el original. Lo del S26 parece mala suerte, pero hay que seguir
+  mirándolo.
+
+Prueba en el Galaxy S26 con DM-Deck16][ y 4 bots: unos 72 FPS (frame típico de 12,5 ms, peor de 21 ms),
+más de 3 minutos sin cierres ni errores en el log.
+
 ### Pendiente
 
-- **Combate.** Los bots se quedan más tiempo quietos peleando y matan menos que en el original.
+- **Combate.** Hay que encontrar por qué los bots giran mal mientras caen o persiguen, y por qué se
+  quedan quietos disparando desde lejos. Al registrar los cambios de estado, en SurrealEngine se ven
+  más pasos de `Hunting` a `FallingState` (18 contra 9) y de `FallingState` a `RangedAttack` (10
+  contra 3).
 - **DM-Turbine.** Los bots siguen algo más lentos que en el original.
+- **Consola en el teléfono.** La consola (`CON`) se abre, pero no recibe texto enviado por adb. Falta ver
+  si pasa lo mismo con el teclado del teléfono.

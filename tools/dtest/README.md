@@ -46,6 +46,9 @@ Además de `summary` y `stuck`, `DTBots` escribe:
 - `DTBOTS enterslime`, `leavewater`, `swim` y `fallstart`: cómo entra y sale un bot del ácido.
 - `DTBOTS hang` y `pickprobe`: cada tick de un bot que cae en un punto fijo, y cada segundo en que un
   bot está junto al ítem que busca (si lo toca, si lo quiere, cuánta munición tiene).
+- `DTBOTS firing`, `acquire` y `trans`: cada muestra en que un bot dispara (arma, distancia, línea de
+  vista, estado, cuánto se desvía su mirada del enemigo), cada vez que elige un enemigo nuevo, y cada
+  cambio de estado con enemigo.
 - `DTBOTS painnav`, `surface` y `floor`: al empezar, los nodos de ruta cerca del ácido, la altura de la
   superficie y el piso en puntos fijos de DM-Deck16][ (para comparar los dos motores).
 
@@ -54,3 +57,9 @@ de `?SpectatorOnly=1` y los bots le disparaban.
 
 `DTBotsFlak` es igual, pero cada bot lleva solo el Flak Cannon. `DTProbe` es el actor invisible con el
 que se lee la zona de un punto.
+
+`DTStart` no toca el inicio de la partida: deja la espera de "listo" normal, marca al jugador como
+listo a los 6 segundos y registra (`DTSTART`) dónde está cada bot, su zona y cada daño que recibe en
+los primeros 15 segundos. `DTTrace` hace, desde cada nodo de ruta del mapa, las mismas trazas con caja
+que usa `TacticalMove` para elegir hacia dónde moverse, y escribe una línea por nodo (`DTTRACE`) para
+comparar los dos motores punto por punto.
