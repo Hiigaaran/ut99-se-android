@@ -1,0 +1,225 @@
+From 614a69146b22253c0b616f5add31219caa418325 Mon Sep 17 00:00:00 2001
+From: Hiigaaran <7771808+Hiigaaran@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 07:21:48 -0300
+Subject: [PATCH] Bots: Falling event, jump aiming, slime on walk routes, touch
+ slots
+
+- Walking pawns that step off a ledge now get the Falling event. UT's
+  bots go to FallingState from it and jump toward their destination;
+  without it they dropped into the slime of DM-Deck16][.
+- EAdjustJump keeps the pawn's vertical speed and gives the horizontal
+  speed that lands it at Destination (at most GroundSpeed).
+- PickWallAdjust aims a jump where a full-speed jump lands, not 1 unit
+  away (bots jumped in place with the fixed EAdjustJump).
+- The walking reach test fails when the walk passes through a pain zone,
+  not only when the goal is in one.
+- SetCollision(false) ends the actor's touches. Picked-up items stayed in
+  their owner's 4 touch slots, so bots stood on items unable to touch them.
+- Reverts the ramp floor re-check of the previous commit: the floor tests
+  match the original engine there; the Falling event was the difference.
+
+DM-Deck16][: slime deaths 11-18 -> 2-4 per run (original 0-4); seconds
+stuck with no enemy 1.5-3.5% (original 1.6-3.7%).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../Packages/Engine/Actors/Pawn/UPawn_AI.cpp  | 64 ++++++++++---------
+ .../Engine/Actors/Pawn/UPawn_ReachWalking.cpp | 12 ++++
+ .../Packages/Engine/Actors/UActor_Phys.cpp    | 20 ++++++
+ .../Engine/Actors/UActor_PhysWalking.cpp      | 21 ++----
+ 4 files changed, 70 insertions(+), 47 deletions(-)
+
+diff --git a/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_AI.cpp b/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_AI.cpp
+index bcae88e..149c5bd 100644
+--- a/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_AI.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_AI.cpp
+@@ -207,7 +207,12 @@ bool UPawn::PickWallAdjust()
+ 		bFromWall() = false;
+ 		Velocity().z = JumpZ();
+ 		SetPhysics(PHYS_Falling);
+-		Destination() = Location() + vec3(forwards, kneeHeight);
++		// Aim where a jump at full speed comes down. The bots' FallingState then works out the jump
++		// velocity from Destination (EAdjustJump): a point right next to the pawn made it jump in place.
++		UZoneInfo* zone = Region().Zone;
++		float gravity = zone ? std::abs(zone->ZoneGravity().z) : 950.0f;
++		float flightTime = 2.0f * JumpZ() / std::max(gravity, 1.0f);
++		Destination() = Location() + vec3(forwards * (GroundSpeed() * flightTime), 0.0f);
+ 
+ 		return true;
+ 	}
+@@ -242,38 +247,35 @@ bool UPawn::PickWallAdjust()
+ 	return false;
+ }
+ 
++// The velocity for a jump from here to Destination: the vertical speed the pawn already has
++// (scripts set Velocity.Z first, for example AdjustJump in UT's bots), and the horizontal speed that
++// lands it at Destination, at most GroundSpeed. Scripts compare that horizontal speed with
++// GroundSpeed to decide whether the jump can make it.
+ vec3 UPawn::EAdjustJump()
+ {
+-	UZoneInfo* zone = FootRegion().Zone;
+-	vec3 gravity = zone ? zone->ZoneGravity() : vec3(0.0f, 0.0f, -980.0f);
+-
+-	const float dt = 0.05f;
+-	const float jumpZ = JumpZ();
+-	vec3 pos = Location();
+-	vec3 vel = vec3(0.0f, 0.0f, jumpZ);
+-	float time = 0.0f;
+-	const float maxSimTime = 5.0f;
+-	const float targetZ = Location().z;
+-	while (time < maxSimTime && pos.z < targetZ)
+-	{
+-		vel.z += gravity.z * dt;
+-		pos.z += vel.z * dt;
+-		time += dt;
+-		if (pos.z >= targetZ) break;
+-	}
+-
+-	vec3 target = Focus();
+-	if (dot(target - Location(), target - Location()) < 0.001f)
+-		target = Destination();
+-	vec3 horizontalDir = normalize(target - Location());
+-	horizontalDir.z = 0.0f;
+-
+-	vec3 horizontalVel = horizontalDir * (length(target - Location()) / std::max(time, 0.001f));
+-
++	UZoneInfo* zone = Region().Zone;
++	float gravity = zone ? zone->ZoneGravity().z : -950.0f;
++	if (gravity > -1.0f)
++		gravity = -1.0f;
++
++	vec3 toDest = Destination() - Location();
++	float vz = Velocity().z;
++
++	// Time until the pawn comes down to the height of Destination; if it can't get that high,
++	// the time to the top of the jump.
++	float discriminant = vz * vz + 2.0f * gravity * toDest.z;
++	float time;
++	if (discriminant >= 0.0f)
++		time = (-vz - std::sqrt(discriminant)) / gravity;
++	else
++		time = -vz / gravity;
++	time = std::max(time, 0.05f);
++
++	vec3 horizontal(toDest.x / time, toDest.y / time, 0.0f);
++	float speed = length(horizontal);
+ 	float groundSpeed = GroundSpeed();
+-	float horizSpeed = length(horizontalVel);
+-	if (horizSpeed > groundSpeed)
+-		horizontalVel = horizontalVel * (groundSpeed / horizSpeed);
++	if (speed > groundSpeed)
++		horizontal = horizontal * (groundSpeed / speed);
+ 
+-	return horizontalVel + vec3(0.0f, 0.0f, jumpZ);
++	return vec3(horizontal.x, horizontal.y, vz);
+ }
+diff --git a/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_ReachWalking.cpp b/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_ReachWalking.cpp
+index 6d6eb2c..f84fcaa 100644
+--- a/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_ReachWalking.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_ReachWalking.cpp
+@@ -2,6 +2,7 @@
+ #include "Precomp.h"
+ #include "UPawn.h"
+ #include "Packages/Engine/Actors/Info/UZoneInfo.h"
++#include "Packages/Engine/Actors/Info/ULevelInfo.h"
+ #include "Packages/Engine/Resources/Level/ULevel.h"
+ #include "Packages/Engine/Resources/Level/UModel.h"
+ #include "Utils/Logger.h"
+@@ -20,6 +21,7 @@ bool UPawn::ReachableWalking(UActor* anActor)
+ 
+ 	vec3 oldLocation = Location();
+ 	bool reached = false;
++	const bool startsInPain = Region().Zone->bPainZone() || FootRegion().Zone->bPainZone();
+ 
+ 	// Advance a step at a time and settle onto the floor after each one. Sweeping the whole
+ 	// remaining distance in a single move samples nothing in between, so a gap or a ledge
+@@ -82,6 +84,16 @@ bool UPawn::ReachableWalking(UActor* anActor)
+ 		if (!settleOnto(settleDelta) && !settleOnto(vec3(0.0f, 0.0f, gravityDirection * walkingSimulationFallDepth)))
+ 			break;
+ 
++		// A walk that goes through a pain zone (the slime of DM-Deck16][) does not reach the goal,
++		// even if it climbs out again on the other side. Only the goal itself was checked before,
++		// so bots walked into the slime on their way to items next to it.
++		if (!startsInPain)
++		{
++			PointRegion stepRegion = XLevel()->Model->FindRegion(Location(), Level());
++			if (stepRegion.Zone && stepRegion.Zone->bPainZone() && stepRegion.Zone->DamageType() != ReducedDamageType())
++				break;
++		}
++
+ 		float moveDist2 = dot(actuallyMoved, actuallyMoved);
+ 		if (moveDist2 <= 1.0f)
+ 			break;
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor_Phys.cpp b/SurrealEngine/Packages/Engine/Actors/UActor_Phys.cpp
+index 354410a..d15095b 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor_Phys.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/UActor_Phys.cpp
+@@ -51,6 +51,26 @@ void UActor::SetCollision(bool newColActors, bool newBlockActors, bool newBlockP
+ 	bBlockActors() = newBlockActors;
+ 	bBlockPlayers() = newBlockPlayers;
+ 	XLevel()->Collision.AddToCollision(this);
++
++	// An actor that stops colliding stops touching. Items a pawn picks up turn their collision off
++	// (BecomeItem), but they stayed in the pawn's Touching list and in each other's. Those lists
++	// only have 4 slots: once they were full the pawn could not touch anything else, and bots stood
++	// on weapons and ammo without picking them up.
++	if (!newColActors)
++	{
++		if (engine->LaunchInfo.IsUnrealTournament_469())
++		{
++			for (const auto actor : Touching_UT469())
++				if (actor)
++					UnTouch(actor);
++		}
++		else
++		{
++			for (const auto actor : Touching())
++				if (actor)
++					UnTouch(actor);
++		}
++	}
+ }
+ 
+ bool UActor::SetLocation(const vec3& newLocation)
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor_PhysWalking.cpp b/SurrealEngine/Packages/Engine/Actors/UActor_PhysWalking.cpp
+index 0391a92..b7713d5 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor_PhysWalking.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/UActor_PhysWalking.cpp
+@@ -18,22 +18,6 @@ bool UActor::ShouldAbortJumping(UPawn* pawn, vec3 oldPosition, vec3 stepDownDelt
+ 		return false;
+ 	}
+ 
+-	// No floor below. The pawn may be a little inside a ramp it walks up, since it moves
+-	// horizontally: a test that starts inside the floor does not find it. Look again from a step
+-	// higher before letting it fall. Bots walking up the ramp by the slime pool of DM-Deck16][
+-	// "lost" the floor there and fell into the slime.
+-	{
+-		vec3 up = stepDownDelta * (-1.0f / stepDownDeltaFactor);
+-		vec3 before = Location();
+-		CollisionHit upHit = TryMove(up);
+-		if (upHit.Fraction > 0.0f)
+-		{
+-			if (TryStepToGround(stepDownDelta) && Location().z >= before.z - 1.0f)
+-				return false;
+-			TryMove(before - Location());
+-		}
+-	}
+-
+ 	if (pawn->bCanJump())
+ 	{
+ 		CallEvent(this, EventName::MayFall);
+@@ -51,6 +35,11 @@ bool UActor::ShouldAbortJumping(UPawn* pawn, vec3 oldPosition, vec3 stepDownDelt
+ 
+ 	SetPhysics(PHYS_Falling);
+ 	SetBase(nullptr, true);
++
++	// Tell the pawn it walked off a ledge. UT's bots go to FallingState from this event and jump
++	// toward where they were going (AdjustJump). Without it they just dropped: walking along the
++	// edge by the small slime pool of DM-Deck16][ they fell in instead of jumping across.
++	CallEvent(this, EventName::Falling);
+ 	return false;
+ }
+ 
+-- 
+2.56.1.windows.2
+
