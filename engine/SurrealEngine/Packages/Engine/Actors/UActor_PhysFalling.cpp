@@ -50,6 +50,11 @@ void UActor::TickFalling(float elapsed)
 
 	float fluidFactor = 1.0f - fluidFriction * elapsed;
 	vec3 accelVector = acceleration * 1.5f;
+	// Air control only steers. A bot moving toward a point above it got an acceleration with an
+	// upward part (MoveTo/MoveToward aim it in 3D when not walking), which pushed it up against
+	// gravity: it rose into a ceiling and hung there.
+	if (pawn)
+		accelVector.z = 0.0f;
 	vec3 gravityVector = gravityScale * zone->ZoneGravity();
 
 	vec3 oldVelocity = velocity;
@@ -107,6 +112,7 @@ void UActor::TickFalling(float elapsed)
 				if (hit.Normal.z < 0.7071f)
 				{
 					// We hit a slope. Try to follow it.
+					vec3 wallNormal = hit.Normal;
 					vec3 alignedDelta = (moveDelta - hit.Normal * dot(moveDelta, hit.Normal)) * (1.0f - hit.Fraction);
 					if (dot(moveDelta, alignedDelta) >= 0.0f) // Don't end up going backwards
 					{
@@ -115,6 +121,30 @@ void UActor::TickFalling(float elapsed)
 						{
 							PhysLanded(hit.Actor, hit.Normal);
 							return;
+						}
+
+						// Blocked by a second wall: move along the crease where both walls meet.
+						// A pawn falling into an inside corner hit one wall, slid into the other and
+						// stopped there. Its velocity was then recomputed from a displacement of 0, so
+						// gravity never built up and it hung in the corner for good (even the kick
+						// UT's bots give themselves when stuck in the air was lost the same way).
+						if (hit.Fraction < 1.0f)
+						{
+							vec3 crease = cross(wallNormal, hit.Normal);
+							if (dot(crease, crease) > 0.0001f)
+							{
+								crease = normalize(crease);
+								vec3 creaseDelta = crease * dot(alignedDelta * (1.0f - hit.Fraction), crease);
+								if (dot(creaseDelta, creaseDelta) > 0.0001f)
+								{
+									hit = TryMove(creaseDelta);
+									if (hit.Fraction < 1.0f && hit.Normal.z > 0.7071f)
+									{
+										PhysLanded(hit.Actor, hit.Normal);
+										return;
+									}
+								}
+							}
 						}
 					}
 

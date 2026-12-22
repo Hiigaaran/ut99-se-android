@@ -8,7 +8,11 @@
 
 bool UPawn::ReachableSwimming(UActor* anActor)
 {
-	// To do: take zone changes into account?
+	// The test swims straight at the goal, but only through water. Where it would come out
+	// (at the surface), the goal counts as reached only if it is low enough to get onto by
+	// jumping out of the water. Without this a swimmer "reached" anything it could see from the
+	// water, even 250 units up in the air: a bot in the slime of DM-Deck16][ was sent to a path
+	// node on the walkway above it and stayed under it, pushing up, until the slime killed it.
 
 	vec3 oldLocation = Location();
 	bool reached = false;
@@ -20,6 +24,27 @@ bool UPawn::ReachableSwimming(UActor* anActor)
 		{
 			reached = true;
 			break;
+		}
+
+		if (IsWaterAt(Location()) && !IsWaterAt(Location() + moveDelta))
+		{
+			float inside = 0.0f, outside = 1.0f;
+			for (int i = 0; i < 10; i++)
+			{
+				float mid = (inside + outside) * 0.5f;
+				if (IsWaterAt(Location() + moveDelta * mid))
+					inside = mid;
+				else
+					outside = mid;
+			}
+			if (moveDelta.z > 0.0f && length(moveDelta * inside) < 2.0f)
+			{
+				// At the surface: jump out to the goal, or give up
+				vec3 surface = Location() + moveDelta * inside;
+				reached = bCanWalk() && anActor->Location().z < surface.z + CollisionHeight() + MaxStepHeight();
+				break;
+			}
+			moveDelta *= inside;
 		}
 
 		CollisionHit hit = TryMove(moveDelta, true);

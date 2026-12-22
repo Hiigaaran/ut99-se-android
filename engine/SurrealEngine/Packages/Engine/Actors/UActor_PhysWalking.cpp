@@ -18,6 +18,22 @@ bool UActor::ShouldAbortJumping(UPawn* pawn, vec3 oldPosition, vec3 stepDownDelt
 		return false;
 	}
 
+	// No floor below. The pawn may be a little inside a ramp it walks up, since it moves
+	// horizontally: a test that starts inside the floor does not find it. Look again from a step
+	// higher before letting it fall. Bots walking up the ramp by the slime pool of DM-Deck16][
+	// "lost" the floor there and fell into the slime.
+	{
+		vec3 up = stepDownDelta * (-1.0f / stepDownDeltaFactor);
+		vec3 before = Location();
+		CollisionHit upHit = TryMove(up);
+		if (upHit.Fraction > 0.0f)
+		{
+			if (TryStepToGround(stepDownDelta) && Location().z >= before.z - 1.0f)
+				return false;
+			TryMove(before - Location());
+		}
+	}
+
 	if (pawn->bCanJump())
 	{
 		CallEvent(this, EventName::MayFall);

@@ -787,6 +787,13 @@ void Engine::UnloadMap()
 	// GC::Collect();
 }
 
+// Whether the level start-up loops must send BeginPlay and the other start-up events to
+// this actor. One spawned after bBegunPlay was set already got them from Spawn.
+static bool NeedsBeginPlay(UActor* actor)
+{
+	return !actor->BegunPlayAtSpawn || engine->LaunchInfo.IsDeusEx();
+}
+
 void Engine::LoadMap(const UnrealURL& url, const std::map<std::string, std::string>& travelInfo)
 {
 	ClientTravelInfo.URL.Clear();
@@ -859,10 +866,10 @@ void Engine::LoadMap(const UnrealURL& url, const std::map<std::string, std::stri
 			LevelInfo->TimeSeconds() = 0.0f;
 			LevelInfo->bBegunPlay() = true;
 			LevelInfo->bStartup() = true;
-			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PreBeginPlay); }
-			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::BeginPlay); }
-			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PostBeginPlay); }
-			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::SetInitialState); }
+			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i] && NeedsBeginPlay(Level->Actors[i])) CallEvent(Level->Actors[i], EventName::PreBeginPlay); }
+			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i] && NeedsBeginPlay(Level->Actors[i])) CallEvent(Level->Actors[i], EventName::BeginPlay); }
+			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i] && NeedsBeginPlay(Level->Actors[i])) CallEvent(Level->Actors[i], EventName::PostBeginPlay); }
+			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i] && NeedsBeginPlay(Level->Actors[i])) CallEvent(Level->Actors[i], EventName::SetInitialState); }
 			for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) Level->Actors[i]->InitBase(); }
 			LevelInfo->bStartup() = false;
 		}
@@ -909,12 +916,15 @@ void Engine::LoadMap(const UnrealURL& url, const std::map<std::string, std::stri
 			Exception::Throw("InitGame failed: " + error);
 
 		// Note: the events may spawn actors. We can't use iterators here.
-		// Spawned objects must be initialized twice.
+		// An actor spawned meanwhile (InitGame spawns the mutators, PostBeginPlay may spawn more)
+		// already got these events from Spawn, and UT sends them only once: a mutator that
+		// registers itself in PostBeginPlay would otherwise be in its list twice.
+		// Deus Ex still gets them twice:
 		// DX breaks if SetInitialState isn't called a second time on the spawned inventory after DeusExCarcass.PostBeginPlay finishes.
-		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PreBeginPlay); }
-		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::BeginPlay); }
-		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::PostBeginPlay); }
-		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i]) CallEvent(Level->Actors[i], EventName::SetInitialState); }
+		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i] && NeedsBeginPlay(Level->Actors[i])) CallEvent(Level->Actors[i], EventName::PreBeginPlay); }
+		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i] && NeedsBeginPlay(Level->Actors[i])) CallEvent(Level->Actors[i], EventName::BeginPlay); }
+		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i] && NeedsBeginPlay(Level->Actors[i])) CallEvent(Level->Actors[i], EventName::PostBeginPlay); }
+		for (size_t i = 0; i < Level->Actors.size(); i++) { if (Level->Actors[i] && NeedsBeginPlay(Level->Actors[i])) CallEvent(Level->Actors[i], EventName::SetInitialState); }
 
 		if (engine->LaunchInfo.IsDeusEx())
 		{

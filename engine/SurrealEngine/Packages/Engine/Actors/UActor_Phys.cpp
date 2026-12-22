@@ -63,6 +63,21 @@ bool UActor::SetLocation(const vec3& newLocation)
 	Location() = result.second;
 	XLevel()->Collision.AddToCollision(this);
 
+	// The actor is in the zone of its new location now, as after a move. Only TryMove updated
+	// Region, so an actor put somewhere with SetLocation (a teleport, a respawn) kept its old
+	// zone, and got no ZoneChange, until it moved again.
+	// Before play begins it only takes the zone; the start-up events are still to come.
+	if (Level()->bBegunPlay())
+	{
+		UpdateActorZone();
+		if (bDeleteMe())
+			return true;
+	}
+	else
+	{
+		Region() = FindRegion();
+	}
+
 	if (Level()->bBegunPlay())
 	{
 		// Send touch notifications for anything at the new location

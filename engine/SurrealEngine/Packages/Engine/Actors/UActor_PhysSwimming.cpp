@@ -10,6 +10,12 @@
 #include "Packages/Engine/Resources/Level/UModel.h"
 #include "Engine.h"
 
+bool UActor::IsWaterAt(const vec3& point)
+{
+	PointRegion region = XLevel()->Model->FindRegion(point, Level());
+	return region.Zone && region.Zone->bWaterZone();
+}
+
 void UActor::TickSwimming(float elapsed)
 {
 	// Only pawns can swim!
@@ -48,6 +54,26 @@ void UActor::TickSwimming(float elapsed)
 
 			vec3 moveDelta = vel * timeLeft;
 
+			// A bot swims along the surface instead of popping out of the water. It only leaves
+			// the water against a wall (see below), where UT's script makes it jump out
+			// (ZoneChange and CheckWaterJump). Rising out anywhere set it falling back in, over
+			// and over, until it got to the edge; in the slime of DM-Deck16][ that killed it.
+			if (!player && moveDelta.z > 0.0f && Region().Zone->bWaterZone() && !IsWaterAt(Location() + moveDelta))
+			{
+				float inside = 0.0f, outside = 1.0f;
+				for (int i = 0; i < 8; i++)
+				{
+					float mid = (inside + outside) * 0.5f;
+					if (IsWaterAt(Location() + vec3(moveDelta.x, moveDelta.y, moveDelta.z * mid)))
+						inside = mid;
+					else
+						outside = mid;
+				}
+				moveDelta.z *= inside;
+				vel.z = 0.0f;
+				Velocity().z = 0.0f;
+			}
+
 			CollisionHit hit = TryMove(moveDelta);
 			timeLeft -= timeLeft * hit.Fraction;
 			moveDelta = vel * timeLeft;
@@ -72,16 +98,49 @@ void UActor::TickSwimming(float elapsed)
 					// We hit a wall
 					FireHitWall(hit);
 
-					TryMove(stepUpDelta);
-					if (!Region().Zone->bWaterZone())
+					// Step out of the water onto a ledge, if one no higher than a step is there.
+					// Test it first: stepping up changes the zone (ZoneChange runs) even when the
+					// ledge is too high to get onto. At the surface by a high ledge that put the
+					// pawn half out of the water, too high for UT's own jump out (CheckWaterJump
+					// finds no wall ahead there), and set it falling back in: bots bobbed there
+					// until the slime of DM-Deck16][ killed them.
+					bool canStepOut = false;
 					{
-						TryMove(moveDelta);
-						bJustTeleported() = true;
-						if (Physics() == PHYS_Swimming)
-							SetPhysics(PHYS_Falling);
-						break;
+						TraceFlags flags;
+						flags.world = true;
+						flags.movers = true;
+						vec3 extents(CollisionRadius(), CollisionRadius(), CollisionHeight());
+						vec3 from = Location();
+						CollisionHit up = XLevel()->Collision.TraceFirstHit(from, from + stepUpDelta, this, extents, flags);
+						vec3 upPos = from + stepUpDelta * up.Fraction;
+						CollisionHit fwd = XLevel()->Collision.TraceFirstHit(upPos, upPos + moveDelta, this, extents, flags);
+						canStepOut = up.Fraction > 0.5f && fwd.Fraction > 0.0f;
 					}
-					TryMove(-stepUpDelta);
+					if (canStepOut)
+					{
+						TryMove(stepUpDelta);
+						if (!Region().Zone->bWaterZone())
+						{
+							TryMove(moveDelta);
+							bJustTeleported() = true;
+							if (Physics() == PHYS_Swimming)
+								SetPhysics(PHYS_Falling);
+							break;
+						}
+						TryMove(-stepUpDelta);
+					}
+					else if (!player && pawn->Acceleration().z > 0.0f && Region().Zone->bWaterZone())
+					{
+						// Against a wall, going up: rise through the surface. The zone change
+						// lets the script jump out of the water if the wall can be climbed.
+						vec3 surfaceUp(0.0f, 0.0f, 4.0f);
+						if (!IsWaterAt(Location() + surfaceUp))
+						{
+							TryMove(surfaceUp);
+							if (ShouldAbortMovementTick(PHYS_Swimming))
+								break;
+						}
+					}
 
 					//removed the second scaling, that caused the "exiting the water is difficult" bug
 					//it appears to not fix it completely, but it helps

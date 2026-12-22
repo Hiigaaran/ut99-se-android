@@ -118,15 +118,58 @@ de juego (salud 0, `bIsPlayer` falso). Estas cifras son con la prueba corregida:
 Probé también reescribir `PickWallAdjust` (saltar o rodear al chocar con una pared), pero empeoró la
 medición: un bot quedaba trabado contra la geometría. Lo descarté.
 
+### Más arreglos: movimiento, caídas y ácido (arreglos 5 a 10)
+
+Con la prueba ya midiendo bien, aparecieron estos fallos del motor:
+
+5. **`PostBeginPlay` dos veces.** Un actor creado mientras arranca el mapa (los mutadores, que crea
+   `InitGame`) recibía `PreBeginPlay`, `BeginPlay`, `PostBeginPlay` y `SetInitialState` al nacer y otra
+   vez en el recorrido de arranque. UT los manda una sola vez. Deus Ex los sigue recibiendo dos veces,
+   porque el código de SurrealEngine dice que lo necesita.
+6. **La aceleración del movimiento anterior.** Al empezar un `MoveTo`, `MoveToward`, `StrafeTo` o
+   `StrafeFacing`, la aceleración seguía apuntando adonde iba el movimiento anterior hasta el siguiente
+   tick. Un bot que empujaba una pared chocaba otra vez, `HitWall` ponía `MoveTimer` en −1 y el
+   movimiento nuevo terminaba antes de cambiar la aceleración. El bot quedaba contra la pared para
+   siempre. Ahora la aceleración apunta al destino desde el inicio del movimiento (y es cero si el bot
+   ya está encima del destino).
+7. **Bots encajados al caer.** Al caer contra una esquina interior, el bot chocaba con una pared, se
+   deslizaba hacia la otra y se detenía; la velocidad se recalculaba a partir de un desplazamiento de 0
+   y la gravedad nunca acumulaba. Ahora se desliza por la arista donde se juntan las dos paredes. Además,
+   el control en el aire ya no empuja hacia arriba: un bot que iba hacia un punto más alto subía contra
+   la gravedad hasta un techo y quedaba ahí.
+8. **`SetLocation` no cambiaba la zona.** Solo un movimiento normal actualizaba `Region`. Un actor
+   puesto en otro lugar con `SetLocation` (un teletransporte, un respawn) seguía en la zona anterior y
+   sin `ZoneChange` hasta moverse de nuevo.
+9. **Nado en el ácido.** Tres fallos juntos hacían que los bots no salieran del ácido de DM-Deck16][:
+   al chocar una pared nadando, el motor subía al bot un escalón aunque el borde fuera más alto (salía
+   medio cuerpo del agua, a una altura donde `CheckWaterJump` de UT ya no ve la pared, y volvía a caer);
+   un bot que nadaba hacia arriba salía del agua lejos de la orilla y caía otra vez, una y otra vez; y la
+   prueba de alcance al nadar creía alcanzables nodos 250 unidades por encima del agua. Ahora el bot nada
+   por la superficie, sale contra la pared (donde UT lo hace saltar fuera) y la prueba de alcance se
+   detiene en la superficie.
+10. **El piso que «desaparece» en una rampa.** El bot camina en horizontal, así que al subir una rampa
+    queda un poco dentro de ella, y una prueba hacia abajo que empieza dentro del piso no lo encuentra.
+    El bot «perdía el piso» y caía: así caían al ácido en la rampa junto al pozo pequeño de DM-Deck16][.
+    Ahora, si no hay piso abajo, se busca otra vez desde un escalón más arriba antes de dejarlo caer.
+
+La prueba ahora también cuenta el daño entre bots. Con 4 bots, 4 minutos por corrida:
+
+| Mapa | Medida | UT original (PC) | Arreglos 1 a 4 | Arreglos 1 a 10 |
+|---|---|---|---|---|
+| DM-Deck16][ | segundos atascado (todo) | 2 a 6 % | 16 a 25 % | 5 a 7 % |
+| DM-Deck16][ | distancia recorrida (u/s por bot) | 216 a 250 | 163 a 188 | 215 a 219 |
+| DM-Deck16][ | muertes entre bots | 18 a 27 | 7 a 12 | 10 a 15 |
+| DM-Deck16][ | impactos entre bots | 67 a 125 | 30 a 50 | 52 a 66 |
+| DM-Deck16][ | muertes en el ácido | 1 a 3 | 8 a 15 | 11 a 18 |
+| DM-Turbine | segundos atascado (todo) | 3 % | 11 % | 9 a 16 % |
+| DM-Turbine | muertes entre bots | 24 a 33 | 6 | 8 a 18 |
+
+Las cifras varían mucho de una corrida a otra, por eso van en rangos. Los bots ya se mueven como en el
+original en DM-Deck16][. Las muertes entre bots siguen más bajas por el ácido: los bots que caen ahí
+ya salen, pero todavía caen más que en el original.
+
 ### Pendiente
 
-Mejoró mucho, pero todavía no está a la par del original. Lo que queda está sobre todo en el combate
-y en la física de movimiento, no en las rutas:
-
-- **Bots colgados «cayendo».** Quedan en `PHYS_Falling` con velocidad casi cero, apoyados en un borde
-  sin aterrizar. Se vio en los estados `Retreating` y `FallingState`.
-- **Bots que retroceden contra una pared.** Siguen con aceleración, pero su velocidad es cero.
-- **Menos muertes que en el original.** En 4 minutos hubo 6 a 12 muertes, contra 24 en el PC. Los bots
-  pelean menos, así que falta revisar cómo se ven y cómo apuntan.
-- **Bots trabados contra la geometría.** En algunos puntos un bot acelera y no se mueve, y
-  `PickWallAdjust` no lo saca de ahí.
+- **El ácido de DM-Deck16][.** Los bots todavía caen y mueren ahí bastante más que en el original.
+- **DM-Turbine.** Los bots siguen más lentos que en el original (160 u/s contra 200) y algo más
+  atascados.

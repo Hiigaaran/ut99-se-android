@@ -37,3 +37,18 @@ los segundos sin enemigo a la vista, que miden la navegación. Al final escribe
 
 - Original: `UCC server "DM-Deck16][?Game=Botpack.DeathMatchPlus?Mutator=DTest.DTBots" -multihome=127.0.0.1`
 - SurrealEngine: `DM-Deck16][?Game=Botpack.DeathMatchPlus?Mutator=DTest.DTBots?SpectatorOnly=1`
+
+Además de `summary` y `stuck`, `DTBots` escribe:
+
+- `DTBOTS dmg`: cada daño de un bot a otro (tipo, cantidad, distancia, arma). El resumen suma
+  `dmgEvents`, `dmgTotal`, y cuenta los segundos con enemigo, con línea de vista y disparando.
+- `DTBOTS suicide` y `DTBOTS selfdmg`: muertes sin asesino y daño de la zona (ácido, caídas).
+- `DTBOTS enterslime`, `leavewater`, `swim` y `fallstart`: cómo entra y sale un bot del ácido.
+- `DTBOTS painnav`, `surface` y `floor`: al empezar, los nodos de ruta cerca del ácido, la altura de la
+  superficie y el piso en puntos fijos de DM-Deck16][ (para comparar los dos motores).
+
+El jugador local queda fuera del juego (salud 0 y `bIsPlayer` falso), porque SurrealEngine no hace caso
+de `?SpectatorOnly=1` y los bots le disparaban.
+
+`DTBotsFlak` es igual, pero cada bot lleva solo el Flak Cannon. `DTProbe` es el actor invisible con el
+que se lee la zona de un punto.

@@ -242,7 +242,31 @@ bool UPawn::TickMoveTo(const vec3& target)
 {
 	if (MoveTimer() <= 0.0f)
 		return true;
+	return AimMoveAcceleration(target);
+}
 
+// At the start of a move: aim the acceleration at the target, or stop pushing if the pawn
+// stands right on it (a wall adjustment can ask for a move to where the pawn already is).
+void UPawn::StartMoveAcceleration(const vec3& target)
+{
+	vec3 delta = target - Location();
+	if (Physics() == PHYS_Walking)
+		delta.z = 0.0f;
+	if (dot(delta, delta) < 1.0f)
+		Acceleration() = vec3(0.0f);
+	else
+		AimMoveAcceleration(target);
+}
+
+// Points Acceleration at the target of a latent move. Returns true if the pawn is already there.
+//
+// The move functions (MoveTo, MoveToward, StrafeTo, StrafeFacing) call it as they start the move,
+// not only on the next tick. Otherwise the acceleration of the previous move stayed for one more
+// physics step: a bot pushing into a wall hit it again, HitWall set MoveTimer to -1, and the new
+// move ended before it ever changed the acceleration. The bot stayed against the wall for good,
+// trying its 1-unit wall adjustments, with every new move aborted the same way.
+bool UPawn::AimMoveAcceleration(const vec3& target)
+{
 	if (Physics() == PHYS_Walking)
 	{
 		vec2 delta = target.xy() - Location().xy();
@@ -275,6 +299,7 @@ void UPawn::MoveTo(const vec3& newDestination, float speed)
 	Destination() = newDestination;
 	Focus() = newDestination;
 	SetMoveDuration(newDestination - Location());
+	StartMoveAcceleration(newDestination);
 	if (StateFrame)
 		StateFrame->SetLatentState(LatentRunState::MoveTo);
 }
@@ -293,6 +318,7 @@ void UPawn::MoveToward(UActor* newTarget, float speed)
 		MoveTimer() = 1.0f;
 	else
 		SetMoveDuration(newTarget->Location() - Location());
+	StartMoveAcceleration(newTarget->Location());
 	if (StateFrame)
 		StateFrame->SetLatentState(LatentRunState::MoveToward);
 }
@@ -306,6 +332,7 @@ void UPawn::StrafeFacing(const vec3& newDestination, UActor* newTarget)
 	if (engine->LaunchInfo.ue1Version > 219)
 		FaceTarget() = newTarget;
 	SetMoveDuration(newDestination - Location());
+	StartMoveAcceleration(newDestination);
 	if (StateFrame)
 		StateFrame->SetLatentState(LatentRunState::StrafeFacing);
 }
@@ -318,6 +345,7 @@ void UPawn::StrafeTo(const vec3& newDestination, const vec3& newFocus)
 	Destination() = newDestination;
 	Focus() = newFocus;
 	SetMoveDuration(newDestination - Location());
+	StartMoveAcceleration(newDestination);
 	if (StateFrame)
 		StateFrame->SetLatentState(LatentRunState::StrafeTo);
 }

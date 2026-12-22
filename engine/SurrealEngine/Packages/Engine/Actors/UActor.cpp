@@ -66,6 +66,7 @@ UActor* UActor::Spawn(UClass* SpawnClass, std::optional<UActor*> SpawnOwner, std
 
 	if (Level()->bBegunPlay())
 	{
+		actor->BegunPlayAtSpawn = true;
 		CallEvent(actor, EventName::Spawned);
 		CallEvent(actor, EventName::PreBeginPlay);
 		CallEvent(actor, EventName::BeginPlay);

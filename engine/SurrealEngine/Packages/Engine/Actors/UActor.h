@@ -404,6 +404,7 @@ public:
 	void TickWalking(float elapsed);
 	void TickFalling(float elapsed);
 	void TickSwimming(float elapsed);
+	bool IsWaterAt(const vec3& point);
 	void TickFlying(float elapsed);
 	void TickProjectile(float elapsed);
 	void TickRolling(float elapsed);
@@ -619,6 +620,7 @@ public:
 	int LastDrawFrame = -1;
 
 	float SleepTimeLeft = 0.0f;
+	bool BegunPlayAtSpawn = false; // Spawn already sent it PreBeginPlay..SetInitialState
 	vec3 gravityVector;
 
 	// Index in level Actors array
