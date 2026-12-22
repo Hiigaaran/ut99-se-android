@@ -251,6 +251,20 @@ void TraceTester::TraceActor(UActor* actor, const dvec3& origin, double tmin, co
 		if (!traceActors || visibilityOnly)
 			return;
 
+		// A line that starts inside an actor's cylinder hits that actor right where it starts,
+		// as in the original engine. Without this, a shot fired with the muzzle already inside
+		// an enemy (point blank, or the enemy running into you) went through it.
+		if (height == 0.0 && radius == 0.0 && !actor->Brush())
+		{
+			dvec3 local = origin - to_dvec3(actor->Location());
+			double r = actor->CollisionRadius();
+			if (std::abs(local.z) < actor->CollisionHeight() && local.x * local.x + local.y * local.y < r * r)
+			{
+				hits.push_back({ 0.0f, vec3(-dirNormalized), actor, nullptr, nullptr });
+				return;
+			}
+		}
+
 		double t = CylinderActorTrace(origin, tmin, dirNormalized, tmax, height, radius, actor);
 		if (t < tmax)
 		{

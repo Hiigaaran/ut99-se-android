@@ -318,8 +318,9 @@ static double SqDistPointSegment(const dvec3& a, const dvec3& b, const dvec3& c)
 
 bool OverlapTester::SphereCapsuleOverlap(const dvec3& sphereCenter, double sphereRadius, const dvec3& capsuleCenter, double capsuleHeight, double capsuleRadius)
 {
-	dvec3 base = capsuleCenter - capsuleHeight;
-	dvec3 tip = capsuleCenter + capsuleHeight;
+	// The capsule stands upright: its spine only runs along Z
+	dvec3 base = capsuleCenter - dvec3(0.0, 0.0, capsuleHeight);
+	dvec3 tip = capsuleCenter + dvec3(0.0, 0.0, capsuleHeight);
 
 	// Compute (squared) distance between sphere center and capsule line segment
 	double dist2 = SqDistPointSegment(base, tip, sphereCenter);

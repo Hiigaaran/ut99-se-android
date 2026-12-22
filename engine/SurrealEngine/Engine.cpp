@@ -1,7 +1,10 @@
 
 #include "Precomp.h"
 
-extern "C" void SurrealWidgets_GetMoveStick(float* x, float* y); // SurrealWidgets SDL3 backend
+extern "C" void SurrealWidgets_GetMoveStick(float* x, float* y);
+#ifdef __ANDROID__
+void AndroidDamageTestTick(float elapsed);
+#endif // SurrealWidgets SDL3 backend
 #include "Engine.h"
 #include "Utils/File.h"
 #include "Utils/StrTools.h"
@@ -281,6 +284,10 @@ void Engine::Run()
 		if (EntryLevel && EntryLevel != Level)
 			EntryLevel->Tick(entryLevelElapsed, m_GamePaused);
 		Level->Tick(levelElapsed, m_GamePaused);
+#ifdef __ANDROID__
+		if (!netConnection && !m_GamePaused)
+			AndroidDamageTestTick(levelElapsed); // Android/DamageTest.cpp: only with System/SE-DamageTest.txt
+#endif
 
 		if (dxRootWindow)
 			dxRootWindow->Tick(levelElapsed); // Should this maybe be realTimeElapsed?

@@ -379,7 +379,10 @@ bool VisibleCollidingActorsIterator::Next()
 	while (index < size)
 	{
 		UActor* actor = HitActors[index++];
-		if (actor && (IgnoreHidden || !actor->bHidden()) && actor->IsA(BaseClass->Name))
+		// Visible: nothing of the world between the center and the actor, so splash
+		// damage (HurtRadius) does not go through walls
+		if (actor && (IgnoreHidden || !actor->bHidden()) && actor->IsA(BaseClass->Name) &&
+			!engine->Level->Collision.TraceAnyHit(Location, actor->Location(), nullptr, false, true, false))
 		{
 			*ReturnValue = actor;
 			return true;

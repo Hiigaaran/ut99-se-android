@@ -1217,7 +1217,7 @@ target_precompile_headers(SurrealCommon PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${CMAK
 
 if(ANDROID)
 	# SDLActivity loads libmain.so and calls SDL_main (SDL3 renames main() via SDL_main.h).
-	add_library(main SHARED SurrealEngine/Android/AndroidMain.cpp)
+	add_library(main SHARED SurrealEngine/Android/AndroidMain.cpp SurrealEngine/Android/DamageTest.cpp)
 	target_link_libraries(main SurrealCommon ${SURREALCOMMON_LIBS} SDL3::SDL3)
 	set_target_properties(main PROPERTIES CXX_STANDARD 20)
 	return()

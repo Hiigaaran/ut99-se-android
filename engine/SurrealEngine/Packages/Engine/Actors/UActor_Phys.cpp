@@ -96,6 +96,27 @@ bool UActor::SetLocation(const vec3& newLocation)
 	return true;
 }
 
+void UActor::TouchOverlappingActors()
+{
+	bool useBlockPlayers = UObject::TryCast<UPlayerPawn>(this) || UObject::TryCast<UProjectile>(this);
+	for (UActor* actor : XLevel()->Collision.CollidingActors(Location(), CollisionHeight(), CollisionRadius()))
+	{
+		if (bDeleteMe())
+			return;
+		if (!actor || actor == this || actor->bDeleteMe() || actor->Brush() || !actor->bCollideActors() || actor->IsBasedOn(this) || IsBasedOn(actor))
+			continue;
+
+		// Same rule as TryMove: what would block us is not touched
+		bool isBlocking;
+		if (useBlockPlayers || UObject::TryCast<UPlayerPawn>(actor) || UObject::TryCast<UProjectile>(actor))
+			isBlocking = actor->bBlockPlayers() && bBlockPlayers();
+		else
+			isBlocking = actor->bBlockActors() && bBlockActors();
+		if (!isBlocking)
+			Touch(actor);
+	}
+}
+
 bool UActor::SetRotation(const Rotator& newRotation)
 {
 	// To do: return false if there isn't room

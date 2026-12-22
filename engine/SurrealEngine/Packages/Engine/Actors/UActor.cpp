@@ -87,6 +87,13 @@ UActor* UActor::Spawn(UClass* SpawnClass, std::optional<UActor*> SpawnOwner, std
 
 		actor->InitBase();
 
+		// An actor that starts out overlapping others touches them, as if it had moved into them.
+		// A flak chunk fired with the muzzle inside an enemy, or the chunks a flak slug throws
+		// out of a pawn it hit, otherwise never touch that pawn and do no damage: the trace of
+		// their first move starts inside its cylinder, and that finds no hit.
+		if (!actor->bDeleteMe() && actor->bCollideActors())
+			actor->TouchOverlappingActors();
+
 		if (engine->LaunchInfo.ue1Version >= 400)
 		{
 			static bool spawnNotificationLocked = false;
