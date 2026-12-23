@@ -473,7 +473,7 @@ Todavía no sigue a un jugador con FIRE.
   entrada, bots, mensajes de muerte, disparo y descarga de NetProbe por el canal.
   - El parche 451 no cambia los GUID de los paquetes base (Core, Engine, IpDrv, Botpack, UBrowser,
     IpServer, UWeb, UTServerAdmin): son los mismos que en 436. Por eso un cliente 436 entra sin
-    bajar nada, y uno 451 también entra a servidores 436.
+    bajar nada. Por lo mismo, un cliente 451 debería entrar a servidores 436 (sin probar).
   - El ejecutable del parche (SHA1 `f3c6253b…`) ya estaba en la base de versiones de SurrealEngine,
     que lo reconoce como 451.
 - Se corrigió un error de SurrealEngine: `Package::GetExportName` asignaba sobre una referencia y
