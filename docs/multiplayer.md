@@ -468,12 +468,19 @@ Todavía no sigue a un jugador con FIRE.
   - `track`: posición, velocidad y física del pawn más cercano en cada frame;
   - `anim`: cambios de animación del arma propia;
   - `props` y `refs`: cada propiedad recibida y cada referencia pendiente.
+- Probado contra un servidor 451. Se usó el parche UTPG 451b (`UTPGPatch451b.zip`) aplicado a una
+  copia aparte del UT 436, con `ucc server` local y sin anunciarse en los servidores maestros:
+  entrada, bots, mensajes de muerte, disparo y descarga de NetProbe por el canal.
+  - El parche 451 no cambia los GUID de los paquetes base (Core, Engine, IpDrv, Botpack, UBrowser,
+    IpServer, UWeb, UTServerAdmin): son los mismos que en 436. Por eso un cliente 436 entra sin
+    bajar nada, y uno 451 también entra a servidores 436.
+  - El ejecutable del parche (SHA1 `f3c6253b…`) ya estaba en la base de versiones de SurrealEngine,
+    que lo reconoce como 451.
 - Se corrigió un error de SurrealEngine: `Package::GetExportName` asignaba sobre una referencia y
   sobrescribía la tabla de exports.
 
 ## Pendientes conocidos
 
-- Servidores 451 (sin probar todavía).
 - Espectador: seguir con la cámara a un jugador (FIRE).
 - Entrar a servidores públicos de Internet: la lista funciona, pero en las pruebas solo se entró a
   servidores locales.

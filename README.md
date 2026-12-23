@@ -31,7 +31,7 @@ Unreal Gold.
 
 ## Qué funciona (v0.4.0)
 
-- **Multijugador (en desarrollo).** Servidores de UT 436 y 469 (451 sin probar):
+- **Multijugador (en desarrollo).** Servidores de UT 436, 451 y 469:
   - botón **Conectar** con dirección y nombre, **Buscar en LAN** o **Internet** (lista de los servidores
     maestros de la comunidad, con ping y filtro de versiones compatibles);
   - servidores con contraseña (se pide y se recuerda) y modo espectador;
@@ -107,7 +107,7 @@ La memoria venía de dos lados:
 ## Hoja de ruta
 
 1. APK funcional validado con pruebas visuales y de ejecución (en curso).
-2. Multijugador (en curso: servidores 436 y 469; falta 451).
+2. Multijugador (en curso: servidores 436, 451 y 469 probados en red local).
 3. Soporte de UT99 v400 (en curso: detección y red listas; falta probar con datos 400 reales).
 
 ## Instalar
@@ -120,7 +120,13 @@ La memoria venía de dos lados:
    - GPU con Vulkan 1.2.
 3. En el launcher, toca **Importar carpeta** o **Importar ZIP** y elige la carpeta de tu instalación
    de UT99 o Unreal Gold. Debe incluir `System`, `Maps`, `Textures`, `Sounds` y `Music`.
-4. Toca **Jugar**.
+4. Toca **Jugar**. Debajo del nombre de cada instalación, el launcher muestra la versión exacta
+   (por ejemplo `UT 436` o `UT 451`) cuando reconoce el ejecutable.
+
+Para jugar con UT 451, aplica el parche UTPG 451 a tu copia en el PC y después impórtala. Si copias
+el parche encima de una instalación que ya está en el teléfono, reemplaza los archivos de `System`.
+Los nombres del parche vienen en minúsculas (`core.u`, `engine.u`). La memoria compartida de Android
+no distingue mayúsculas, así que reemplazan a `Core.u` y `Engine.u`.
 
 ## Compilar
 
