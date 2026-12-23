@@ -9,10 +9,11 @@ El APK **no incluye datos del juego**: cada persona importa los archivos de su p
 Unreal Gold.
 
 > Estado: **pre-alpha (0.4.x)**. Funciona y se puede jugar contra bots. El multijugador está en
-> desarrollo: ya se puede entrar a servidores de UT 436 y 469 con el botón **Conectar**, por
+> desarrollo: ya se puede entrar a servidores de UT 436, 451 y 469 con el botón **Conectar**, por
 > dirección, buscando en la red local o en la lista de servidores de Internet. Se bajan los paquetes que falten (también `.uz`) y se
 > sigue jugando cuando el servidor cambia de mapa (ver [docs/multiplayer.md](docs/multiplayer.md)). Hay errores conocidos (ver abajo). Probado en el emulador de Android Studio con un perfil parecido a un
-> Samsung Galaxy S26 (2340×1080, Android 16, x86_64). Aún no se ha probado en un teléfono físico.
+> Samsung Galaxy S26 (2340×1080, Android 16, x86_64) y en un Galaxy S26 real (unos 72 FPS en
+> DM-Deck16][ con 4 bots).
 
 ## Capturas
 
@@ -29,7 +30,21 @@ Unreal Gold.
 | ![DM-Deck16][ con 8 bots](docs/images/ut-deck16.jpg) | ![Practice Session recuerda la última partida](docs/images/ut-practice-saved.jpg) |
 | DM-Deck16][: botmatch de 12 minutos sin crecer la memoria | Practice Session recuerda el tipo de juego y el mapa |
 
-## Qué funciona (v0.4.0)
+## Novedades de v0.4.1
+
+- **Controles:** stick de movimiento analógico, esquema de gamepad moderno igual en UT y Unreal Gold,
+  y los controles táctiles se ven en los Samsung (ver [docs/controls.md](docs/controls.md)).
+- **Daño de armas:** los disparos a quemarropa y desde dentro de un enemigo ya hacen daño (armas de
+  impacto instantáneo, fragmentos del Flak, Shock, Ripper, Pulse, Bio), y las explosiones ya no
+  atraviesan paredes. Comparado con el UT original en 405 casos de prueba.
+- **Bots:** se atascan mucho menos (paredes, rampas, el aire, el agua), ya no caen al ácido una y otra
+  vez, recogen los ítems sobre los que están parados y saltan hacia donde deben. Matan algo menos que
+  en el original; lo pendiente está en [docs/damage-and-bots.md](docs/damage-and-bots.md).
+- **UT 451:** probado contra un servidor 451 (parche UTPG 451b) y offline con datos 451. El launcher
+  ahora muestra la versión exacta de cada instalación de UT (por ejemplo `UT 436` o `UT 451`).
+- **UT 400:** se reconoce por sus paquetes v68 (ver [docs/v400.md](docs/v400.md)).
+
+## Qué funciona (v0.4.1)
 
 - **Multijugador (en desarrollo).** Servidores de UT 436, 451 y 469:
   - botón **Conectar** con dirección y nombre, **Buscar en LAN** o **Internet** (lista de los servidores
@@ -38,7 +53,7 @@ Unreal Gold.
   - los paquetes que falten se bajan del servidor, por su redirect HTTP (también `.uz`) o por la
     conexión, con una pantalla de avance, y quedan en `Cache/`;
   - cuando el servidor cambia de mapa, el juego se reconecta y carga el siguiente.
-- **Juegos.** Unreal Tournament (paquetes v432 o superior, probado con 436) y Unreal Gold (225–227).
+- **Juegos.** Unreal Tournament (paquetes v432 o superior, probado con 436 y 451) y Unreal Gold (225–227).
   UT 400 (CD original de 1999) se reconoce por sus paquetes v68; sin probar todavía con datos 400 reales
   (ver [docs/v400.md](docs/v400.md)).
   Se pueden instalar los dos a la vez.
@@ -150,11 +165,11 @@ submódulos que descargar.
 Para publicar una versión, sube un tag con la versión del `app/build.gradle`:
 
 ```sh
-git tag v0.4.0
-git push origin v0.4.0
+git tag v0.4.1
+git push origin v0.4.1
 ```
 
-El workflow crea el release y adjunta `ut99se-0.4.0.apk`.
+El workflow crea el release y adjunta `ut99se-0.4.1.apk`.
 
 > El APK se firma con `keystore/ut99se-debug.keystore`. Esa llave es pública y sirve **solo para
 > builds de desarrollo**: permite instalar una versión encima de otra, pero cualquiera puede firmar con
