@@ -201,10 +201,13 @@ void UPawn::TickRotating(float elapsed)
 
 	if ((DesiredRotation().Pitch & 0xffff) != (rot.Pitch & 0xffff))
 	{
+		// The pitch goes straight to the desired one, held within RotationRate.Pitch up or down
+		// (measured on UT 436: asking for 500 gives 500, asking for 5000 gives 3072). This used
+		// max() for looking up: a bot asked to look level looked 17 degrees up instead.
 		rot.Pitch = DesiredRotation().Pitch & 0xffff;
 		if (rot.Pitch < 0x8000)
 		{
-			rot.Pitch = std::max(rot.Pitch, RotationRate().Pitch);
+			rot.Pitch = std::min(rot.Pitch, RotationRate().Pitch);
 		}
 		else if (rot.Pitch < 0x10000 - RotationRate().Pitch)
 		{
