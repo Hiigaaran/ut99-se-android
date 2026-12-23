@@ -386,6 +386,23 @@ function TrackHang(float DeltaTime)
 	}
 }
 
+function GhostCheck()
+{
+	local Pawn P;
+	local int n, ghosts;
+
+	for ( P = Level.PawnList; P != None; P = P.NextPawn )
+	{
+		n++;
+		if ( P.bDeleteMe )
+			ghosts++;
+		if ( (Bot(P) != None) && (P.Enemy != None) && P.Enemy.bDeleteMe )
+			Log("DTBOTS ghostenemy "$P.Name$" enemy="$P.Enemy.Name$" st="$P.GetStateName());
+	}
+	if ( int(Elapsed) % 20 == 0 )
+		Log("DTBOTS pawnlist n="$n$" ghosts="$ghosts);
+}
+
 function Tick(float DeltaTime)
 {
 	local DeathMatchPlus G;
@@ -462,8 +479,16 @@ function Tick(float DeltaTime)
 		G.MinPlayers = NumBotsWanted;
 		G.TimeLimit = 0;
 		G.FragLimit = 0;
+		// Same bots on both engines: the user's ini can hold another difficulty
+		// (practice menus), auto-adjust or a random roster
+		G.BotConfig.Difficulty = 1;
+		G.BotConfig.bAdjustSkill = false;
+		G.BotConfig.bRandomOrder = false;
 		for ( i = 0; i < NumBotsWanted; i++ )
 			G.AddBot();
+		for ( P = Level.PawnList; P != None; P = P.NextPawn )
+			if ( P.IsA('Bot') )
+				Log("DTBOTS bot "$P.PlayerReplicationInfo.PlayerName$" skill="$Bot(P).Skill$" novice="$Bot(P).bNovice$" rr="$P.RotationRate.Yaw$" acc="$Bot(P).Accuracy$" style="$Bot(P).CombatStyle);
 		G.StartMatch();
 		bStarted = true;
 		NextSample = Elapsed + 5;
@@ -488,6 +513,7 @@ function Tick(float DeltaTime)
 	if ( Elapsed < NextSample )
 		return;
 	NextSample += 1.0;
+	GhostCheck();
 
 	if ( Elapsed > Duration + 5 )
 	{
@@ -511,7 +537,7 @@ function Tick(float DeltaTime)
 		if ( B.Physics == PHYS_Swimming && B.Region.Zone.bPainZone && bStarted )
 			LogSwim(B);
 		if ( B.Enemy != None && B.Enemy != LastEnemyOf[i] )
-			Log("DTBOTS acquire "$B.PlayerReplicationInfo.PlayerName$" dist="$int(VSize(B.Enemy.Location - B.Location))$" los="$B.LineOfSightTo(B.Enemy)$" vis="$B.Enemy.Visibility$" sight="$int(B.SightRadius)$" pv="$B.PeripheralVision$" st="$B.GetStateName());
+			Log("DTBOTS acquire "$B.PlayerReplicationInfo.PlayerName$" dist="$int(VSize(B.Enemy.Location - B.Location))$" los="$B.LineOfSightTo(B.Enemy)$" vis="$B.Enemy.Visibility$" sight="$int(B.SightRadius)$" pv="$B.PeripheralVision$" st="$B.GetStateName()$" enemy="$B.Enemy.Name$" ghost="$B.Enemy.bDeleteMe$" ehp="$B.Enemy.Health);
 		LastEnemyOf[i] = B.Enemy;
 		if ( B.GetStateName() != LastStateOf[i] )
 		{
@@ -532,7 +558,7 @@ function Tick(float DeltaTime)
 			if ( B.Weapon != None && (B.Weapon.IsInState('NormalFire') || B.Weapon.IsInState('AltFiring')) )
 			{
 				WeaponFiringSamples++;
-				Log("DTBOTS firing wpn="$B.Weapon.Class.Name$" edist="$int(VSize(B.Enemy.Location - B.Location))$" los="$B.LineOfSightTo(B.Enemy)$" st="$B.GetStateName()$" skill="$B.Skill$" dyaw="$YawDiff(rotator(B.Enemy.Location - B.Location).Yaw, B.Rotation.Yaw)$" dview="$YawDiff(B.ViewRotation.Yaw, B.Rotation.Yaw)$" ddes="$YawDiff(B.DesiredRotation.Yaw, B.Rotation.Yaw)$" rr="$B.RotationRate.Yaw$" phys="$B.Physics);
+				Log("DTBOTS firing wpn="$B.Weapon.Class.Name$" edist="$int(VSize(B.Enemy.Location - B.Location))$" los="$B.LineOfSightTo(B.Enemy)$" st="$B.GetStateName()$" skill="$B.Skill$" dyaw="$YawDiff(rotator(B.Enemy.Location - B.Location).Yaw, B.Rotation.Yaw)$" dview="$YawDiff(B.ViewRotation.Yaw, B.Rotation.Yaw)$" ddes="$YawDiff(B.DesiredRotation.Yaw, B.Rotation.Yaw)$" rr="$B.RotationRate.Yaw$" phys="$B.Physics$" pitch="$B.Rotation.Pitch$" vpitch="$B.ViewRotation.Pitch$" epitch="$rotator(B.Enemy.Location - B.Location).Pitch$" dpitch="$B.DesiredRotation.Pitch);
 			}
 		}
 		if ( VSize(B.Location - OldLoc[i*4+0]) < 64 && B.Enemy == None )

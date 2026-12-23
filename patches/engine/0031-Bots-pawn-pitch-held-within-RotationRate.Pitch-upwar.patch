@@ -1,0 +1,37 @@
+From 3b1183724b5271d78ebbeccc4b1367fb6ddfcfa2 Mon Sep 17 00:00:00 2001
+From: Hiigaaran <7771808+Hiigaaran@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 23:55:32 -0300
+Subject: [PATCH] Bots: pawn pitch held within RotationRate.Pitch upward too
+
+UPawn::TickRotating used max() for an upward pitch, so a pawn asked to
+look level looked 3072 up (17 degrees) and one asked to look far up had
+no limit. Measured on UT 436 with a pawn without AI: the desired pitch is
+applied at once, held within +-RotationRate.Pitch.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Tick.cpp | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Tick.cpp b/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Tick.cpp
+index 25d4116..a86368a 100644
+--- a/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Tick.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Tick.cpp
+@@ -201,10 +201,13 @@ void UPawn::TickRotating(float elapsed)
+ 
+ 	if ((DesiredRotation().Pitch & 0xffff) != (rot.Pitch & 0xffff))
+ 	{
++		// The pitch goes straight to the desired one, held within RotationRate.Pitch up or down
++		// (measured on UT 436: asking for 500 gives 500, asking for 5000 gives 3072). This used
++		// max() for looking up: a bot asked to look level looked 17 degrees up instead.
+ 		rot.Pitch = DesiredRotation().Pitch & 0xffff;
+ 		if (rot.Pitch < 0x8000)
+ 		{
+-			rot.Pitch = std::max(rot.Pitch, RotationRate().Pitch);
++			rot.Pitch = std::min(rot.Pitch, RotationRate().Pitch);
+ 		}
+ 		else if (rot.Pitch < 0x10000 - RotationRate().Pitch)
+ 		{
+-- 
+2.56.1.windows.2
+

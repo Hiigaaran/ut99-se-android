@@ -63,3 +63,12 @@ listo a los 6 segundos y registra (`DTSTART`) dónde está cada bot, su zona y c
 los primeros 15 segundos. `DTTrace` hace, desde cada nodo de ruta del mapa, las mismas trazas con caja
 que usa `TacticalMove` para elegir hacia dónde moverse, y escribe una línea por nodo (`DTTRACE`) para
 comparar los dos motores punto por punto.
+
+`DTBots` fija los bots antes de crearlos: dificultad 1 (Promedio), sin ajuste automático y en el orden
+de la lista. Así los dos motores usan los mismos bots aunque el `User.ini` de cada uno tenga otra
+dificultad. Escribe una línea `DTBOTS bot` con la habilidad de cada bot.
+
+`DTPitch` crea un Pawn invisible sin IA (`DTPitchPawn`) y le pide varias inclinaciones verticales
+(`DesiredRotation.Pitch`) con dos valores de `RotationRate.Pitch`. Escribe a cuánto llegó cada una
+(`DTPITCH want= got=`). Después le pide un giro horizontal de 24000 y registra cuánto giró en cada
+tick (`DTPITCH yaw`).

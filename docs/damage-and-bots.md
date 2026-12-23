@@ -200,6 +200,8 @@ Con los arreglos 1 a 15 (4 bots, 4 minutos por corrida):
 
 ### Combate: lo que se midió
 
+> Nota: estas cifras comparaban bots de distinta dificultad (ver la sección siguiente). Las conclusiones sobre puntería y distancia de esta sección quedaron corregidas allí.
+
 Mediciones en DM-Deck16][, con 4 bots, 4 minutos por corrida, con los arreglos 1 a 15. Los números de
 PC son del UT original 436.
 
@@ -235,12 +237,69 @@ Conclusiones:
 Prueba en el Galaxy S26 con DM-Deck16][ y 4 bots: unos 72 FPS (frame típico de 12,5 ms, peor de 21 ms),
 más de 3 minutos sin cierres ni errores en el log.
 
+### Puntería con armas instantáneas (arreglo 16)
+
+Al repetir las mediciones apareció una diferencia en las pruebas mismas. El `User.ini` de
+SurrealEngine en el emulador tenía la dificultad de los bots en 0 (Novato) y el ajuste automático
+activado, valores elegidos alguna vez en el menú de práctica. El del PC tenía 1 (Promedio). Las cifras
+de la sección anterior comparaban bots Novato de habilidad 0 contra bots de habilidad 1. Un Novato
+gira más lento, apunta peor y, como ataca de más lejos, se queda quieto disparando a más distancia.
+Ahora `DTBots` fija la dificultad en 1, sin ajuste automático y en el orden de la lista, en los dos
+motores.
+
+Con los mismos bots, la mayor parte de la diferencia desaparece. Por estado, la puntería es igual:
+quietos (`RangedAttack`) el desvío mediano es 0 a 1 en los dos motores, cayendo (`FallingState`) es
+pequeño en los dos, y persiguiendo (`Hunting`) es malo también en el original (9 de 13 disparos con
+más de 3000 de desvío), porque el bot dispara mientras mira hacia donde camina. Tampoco quedan bots
+destruidos en la lista de pawns (se revisó en cada segundo de cada corrida).
+
+Sí quedaba un error en el motor, en cómo inclina la vista un pawn (`UPawn::TickRotating`). Se midió
+con `DTPitch`, un pawn sin IA al que se le pide una inclinación:
+
+| Inclinación pedida | UT original | SurrealEngine antes | SurrealEngine ahora |
+|---|---|---|---|
+| 0 (después de 12000) | 0 | 3072 | 0 |
+| 500 | 500 | 3072 | 500 |
+| 2000 | 2000 | 3072 | 2000 |
+| 5000 | 3072 | 5000 | 3072 |
+| 12000 | 3072 | 12000 | 3072 |
+| -2000 | -2000 | -2000 | -2000 |
+| -5000 | -3072 | -3072 | -3072 |
+
+(con `RotationRate.Pitch` = 3072, la de los bots). El original pone la inclinación pedida al instante,
+limitada a `RotationRate.Pitch` hacia arriba y hacia abajo. SurrealEngine hacía bien el límite hacia
+abajo, pero hacia arriba usaba el máximo en vez del mínimo: un bot que debía mirar al frente miraba 17
+grados hacia arriba, y uno que miraba muy arriba no tenía límite. El giro horizontal ya era igual (unas
+30000 unidades por segundo en los dos).
+
+Resultado, 2 corridas por motor con los mismos 4 bots (habilidad 1), 4 minutos cada una:
+
+| Medida | UT original (PC) | SurrealEngine |
+|---|---|---|
+| Inclinación al disparar igual a 0 | 136 de 142 | 146 de 153 y 83 de 86 |
+| Daño por disparo, armas instantáneas | 10,7 y 16,9 | 8,5 y 15,7 |
+| Daño por disparo: minigun | 13,0 y 29,5 | 7,3 y 15,7 |
+| Daño por disparo: Shock Rifle | 7,8 y 14,1 | 12,0 |
+| Daño por disparo: Enforcer | 10,0 y 13,8 | 13,3 |
+| Desvío de la mirada al disparar (p90) | 196 a 2694 | 855 a 2762 |
+| Disparos sin línea de vista | 9 a 18 % | 12 a 21 % |
+| Disparos quieto a más de 1500 u | 2 de 113 y 2 de 53 | 13 de 115 y 6 de 61 |
+| Muertes entre bots | 19 y 21 | 15 y 21 |
+| Muertes en el ácido | 0 | 7 y 6 |
+
+Las armas instantáneas hacen ahora un daño parecido al del original; la variación entre corridas es
+grande (la minigun va de 13 a 29 en el PC). Lo que más separa a los dos motores ya no es la puntería,
+sino el ácido: con los mismos bots, en SurrealEngine mueren 6 o 7 por corrida en las piletas de ácido
+(casi siempre huyendo, `Retreating`, o paseando), y en el original ninguno. Eso también baja las
+muertes entre bots.
+
+Para quien juegue: si los bots parecen torpes, revisar la dificultad en el menú de práctica. El juego
+la guarda en `SE-User.ini` (sección `[Botpack.ChallengeBotInfo]`, `Difficulty` y `bAdjustSkill`).
+
 ### Pendiente
 
-- **Combate.** Hay que encontrar por qué los bots giran mal mientras caen o persiguen, y por qué se
-  quedan quietos disparando desde lejos. Al registrar los cambios de estado, en SurrealEngine se ven
-  más pasos de `Hunting` a `FallingState` (18 contra 9) y de `FallingState` a `RangedAttack` (10
-  contra 3).
+- **Ácido.** Con los mismos bots, en SurrealEngine mueren 6 o 7 por corrida en el ácido de
+  DM-Deck16][, en el original ninguno. Casi todos huyendo (`Retreating`) o paseando.
 - **DM-Turbine.** Los bots siguen algo más lentos que en el original.
 - **Consola en el teléfono.** La consola (`CON`) se abre, pero no recibe texto enviado por adb. Falta ver
   si pasa lo mismo con el teclado del teléfono.
