@@ -207,12 +207,11 @@ bool UPawn::PickWallAdjust()
 		bFromWall() = false;
 		Velocity().z = JumpZ();
 		SetPhysics(PHYS_Falling);
-		// Aim where a jump at full speed comes down. The bots' FallingState then works out the jump
-		// velocity from Destination (EAdjustJump): a point right next to the pawn made it jump in place.
-		UZoneInfo* zone = Region().Zone;
-		float gravity = zone ? std::abs(zone->ZoneGravity().z) : 950.0f;
-		float flightTime = 2.0f * JumpZ() / std::max(gravity, 1.0f);
-		Destination() = Location() + vec3(forwards * (GroundSpeed() * flightTime), 0.0f);
+		// Destination stays where the pawn was going: the bots' FallingState works out the jump
+		// velocity from it (EAdjustJump). Measured on UT 436, a bot jumping onto a ledge 28 units up
+		// keeps its target 100 units ahead. Setting it to a point 1 unit away made bots jump in
+		// place, and to where a full-speed jump lands (300 units on) sent them past the ledge, into
+		// the slime of DM-Deck16][.
 
 		return true;
 	}

@@ -249,6 +249,8 @@ void UActor::TickWalking(float elapsed)
 					// (|normal z| < 0.2) counted before, so a ledge edge or a steep bank gave no HitWall
 					// and no slide: a bot walking into it never adjusted (jump or go around) and stayed put.
 					FireHitWall(hit);
+					if (Physics() != PHYS_Walking)
+						return; // HitWall made it jump (PickWallAdjust): keep the velocity it was given
 
 					vec3 alignedDelta = (moveDelta - hit.Normal * dot(moveDelta, hit.Normal)) * (1.0f - hit.Fraction);
 					if (dot(moveDelta, alignedDelta) >= 0.0f) // Don't end up going backwards
@@ -258,6 +260,8 @@ void UActor::TickWalking(float elapsed)
 						if (hit.Fraction < 1.0f)
 						{
 							FireHitWall(hit);
+							if (Physics() != PHYS_Walking)
+								return;
 						}
 					}
 					else
@@ -281,6 +285,13 @@ void UActor::TickWalking(float elapsed)
 			SetBase(nullptr, true);
 		}
 	}
+
+	// The script can change the physics during the move (HitWall, Falling). A bot that hits a ledge
+	// lip jumps from HitWall (PickWallAdjust sets Velocity.Z = JumpZ and PHYS_Falling); recomputing the
+	// velocity from the displacement here, with Z = 0, took the jump away. The bot then dropped off the
+	// ledge instead of jumping the gap: in DM-Deck16][ it fell into the slime from the walkways.
+	if (Physics() != PHYS_Walking)
+		return;
 
 	RecomputeVelocityFromDisplacement(elapsed);
 	Velocity().z = 0.0f;
