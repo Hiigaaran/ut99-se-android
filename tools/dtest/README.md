@@ -72,3 +72,12 @@ dificultad. Escribe una línea `DTBOTS bot` con la habilidad de cada bot.
 (`DesiredRotation.Pitch`) con dos valores de `RotationRate.Pitch`. Escribe a cuánto llegó cada una
 (`DTPITCH want= got=`). Después le pide un giro horizontal de 24000 y registra cuánto giró en cada
 tick (`DTPITCH yaw`).
+
+`DTBots` también registra cada caída (`DTBOTS fall`: dónde empezó, estado, velocidad, destino y si fue
+un salto), cada aterrizaje (`DTBOTS land`), las caídas que terminan en el ácido (`DTBOTS slimefall`) y
+cada tick de nado (`DTBOTS sw`).
+
+`DTSlime` es `DTBots` más una prueba fija: cada 15 segundos pone a un bot con salud completa en uno de
+7 puntos del ácido de DM-Deck16][ y registra si sale y cuánto tarda (`DTSLIME out`/`died`). En los 7
+primeros también registra qué nodos de ruta ve alcanzables (`DTSLIME reach`) y el primer paso de la ruta
+hacia varios nodos del mapa (`DTSLIME path`).

@@ -25,6 +25,8 @@ var int TrkLines[16];
 var int TrkTotal;
 var Pawn LastEnemyOf[16];
 var name LastStateOf[16];
+var string FallInfo[16];
+var int Falls;
 
 function PostBeginPlay()
 {
@@ -128,12 +130,29 @@ function TrackSlime()
 		i = SlotOf(B);
 		if ( i < 0 )
 			continue;
+		if ( B.Physics == PHYS_Swimming )
+			Log("DTBOTS sw "$B.PlayerReplicationInfo.PlayerName$" t="$int(10 * Level.TimeSeconds)$" at="$int(B.Location.X)$","$int(B.Location.Y)$","$int(B.Location.Z)$" d="$int(B.Destination.X - B.Location.X)$","$int(B.Destination.Y - B.Location.Y)$","$int(B.Destination.Z - B.Location.Z)$" v="$int(B.Velocity.X)$","$int(B.Velocity.Y)$","$int(B.Velocity.Z)$" a="$int(VSize(B.Acceleration))$" mt="$B.MoveTarget$" mtimer="$B.MoveTimer$" st="$B.GetStateName()$" fw="$B.bFromWall$" hp="$B.Health);
 		if ( B.Physics == PHYS_Swimming && LastPhys[i] != PHYS_Swimming && B.Region.Zone.bPainZone )
 		{
 			Log("DTBOTS enterslime "$B.PlayerReplicationInfo.PlayerName$" now: "$SnapOf(B)$" hurtAgo="$(Level.TimeSeconds - LastHurt[i]));
 			Log("DTBOTS enterslime   last: "$Snap0[i]);
 			Log("DTBOTS enterslime   0.3s: "$Snap1[i]);
 		}
+		if ( B.Physics == PHYS_Falling && LastPhys[i] == PHYS_Walking )
+		{
+			FallInfo[i] = "t="$int(10 * Level.TimeSeconds)$" st="$B.GetStateName()$" at="$int(B.Location.X)$","$int(B.Location.Y)$","$int(B.Location.Z)$" vel="$int(B.Velocity.X)$","$int(B.Velocity.Y)$","$int(B.Velocity.Z)$" dest="$int(B.Destination.X)$","$int(B.Destination.Y)$","$int(B.Destination.Z)$" mt="$B.MoveTarget$" hurtAgo="$int(10 * (Level.TimeSeconds - LastHurt[i]));
+			Falls++;
+			Log("DTBOTS fall "$B.PlayerReplicationInfo.PlayerName$" "$FallInfo[i]$" jumpz="$int(B.Velocity.Z)$" cj="$B.bCanJump);
+		}
+		if ( B.Physics == PHYS_Swimming && LastPhys[i] == PHYS_Falling && B.Region.Zone.bPainZone && (FallInfo[i] != "") )
+		{
+			Log("DTBOTS slimefall "$B.PlayerReplicationInfo.PlayerName$" t="$int(10 * Level.TimeSeconds)$" from "$FallInfo[i]);
+			FallInfo[i] = "";
+		}
+		if ( B.Physics == PHYS_Walking && LastPhys[i] == PHYS_Falling )
+			Log("DTBOTS land "$B.PlayerReplicationInfo.PlayerName$" at="$int(B.Location.X)$","$int(B.Location.Y)$","$int(B.Location.Z)$" st="$B.GetStateName());
+		if ( B.Physics == PHYS_Walking )
+			FallInfo[i] = "";
 		if ( B.Physics == PHYS_Falling && LastPhys[i] == PHYS_Walking && B.Location.X > -1150 && B.Location.X < -600 && B.Location.Y > -2300 && B.Location.Y < -1600 )
 			Log("DTBOTS fallstart "$B.PlayerReplicationInfo.PlayerName$" now: "$SnapOf(B)$" last: "$Snap0[i]);
 		if ( B.Physics == PHYS_Falling && LastPhys[i] == PHYS_Swimming )
@@ -519,7 +538,7 @@ function Tick(float DeltaTime)
 	{
 		if ( Duration > 0 )
 		{
-			Log("DTBOTS summary samples="$Samples$" stuck="$StuckSamples$" stuckPct="$(100.0 * StuckSamples / Max(Samples,1))$" traveledPerBotSec="$(Traveled / Max(Samples,1))$" roam="$RoamSamples$" roamStuck="$RoamStuck$" roamStuckPct="$(100.0 * RoamStuck / Max(RoamSamples,1))$" pickups="$Pickups$" kills="$Kills$" dmgEvents="$DamageEvents$" dmgTotal="$DamageTotal$" enemySamples="$(Samples - RoamSamples)$" los="$LosSamples$" fireBtn="$FireSamples$" wpnFiring="$WeaponFiringSamples$" suicides="$FallDeaths);
+			Log("DTBOTS summary samples="$Samples$" stuck="$StuckSamples$" stuckPct="$(100.0 * StuckSamples / Max(Samples,1))$" traveledPerBotSec="$(Traveled / Max(Samples,1))$" roam="$RoamSamples$" roamStuck="$RoamStuck$" roamStuckPct="$(100.0 * RoamStuck / Max(RoamSamples,1))$" pickups="$Pickups$" kills="$Kills$" dmgEvents="$DamageEvents$" dmgTotal="$DamageTotal$" enemySamples="$(Samples - RoamSamples)$" los="$LosSamples$" fireBtn="$FireSamples$" wpnFiring="$WeaponFiringSamples$" falls="$Falls$" suicides="$FallDeaths);
 			Duration = 0;
 		}
 		return;

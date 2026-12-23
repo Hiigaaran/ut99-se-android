@@ -1,0 +1,83 @@
+From a292de093633fbbda80cb42ae640a6a813ce2724 Mon Sep 17 00:00:00 2001
+From: Hiigaaran <7771808+Hiigaaran@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 00:59:02 -0300
+Subject: [PATCH] Bots: keep the jump HitWall gives a walking pawn
+
+When a walking bot hits a ledge lip, HitWall calls PickWallAdjust, which
+sets Velocity.Z = JumpZ and PHYS_Falling. The walking tick went on: it
+slid along the wall, looked for the floor again and recomputed the
+velocity from the displacement with Z = 0, so the jump was lost and the
+bot dropped off the ledge. The walking tick now stops when the script
+changes the physics, keeping the velocity the script gave.
+
+PickWallAdjust no longer moves Destination when it jumps: measured on
+UT 436, the bot keeps its target. Aiming 300 units on sent bots past the
+ledge, into the slime of DM-Deck16][.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../Packages/Engine/Actors/Pawn/UPawn_AI.cpp          | 11 +++++------
+ .../Packages/Engine/Actors/UActor_PhysWalking.cpp     | 11 +++++++++++
+ 2 files changed, 16 insertions(+), 6 deletions(-)
+
+diff --git a/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_AI.cpp b/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_AI.cpp
+index 149c5bd..584885f 100644
+--- a/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_AI.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_AI.cpp
+@@ -207,12 +207,11 @@ bool UPawn::PickWallAdjust()
+ 		bFromWall() = false;
+ 		Velocity().z = JumpZ();
+ 		SetPhysics(PHYS_Falling);
+-		// Aim where a jump at full speed comes down. The bots' FallingState then works out the jump
+-		// velocity from Destination (EAdjustJump): a point right next to the pawn made it jump in place.
+-		UZoneInfo* zone = Region().Zone;
+-		float gravity = zone ? std::abs(zone->ZoneGravity().z) : 950.0f;
+-		float flightTime = 2.0f * JumpZ() / std::max(gravity, 1.0f);
+-		Destination() = Location() + vec3(forwards * (GroundSpeed() * flightTime), 0.0f);
++		// Destination stays where the pawn was going: the bots' FallingState works out the jump
++		// velocity from it (EAdjustJump). Measured on UT 436, a bot jumping onto a ledge 28 units up
++		// keeps its target 100 units ahead. Setting it to a point 1 unit away made bots jump in
++		// place, and to where a full-speed jump lands (300 units on) sent them past the ledge, into
++		// the slime of DM-Deck16][.
+ 
+ 		return true;
+ 	}
+diff --git a/SurrealEngine/Packages/Engine/Actors/UActor_PhysWalking.cpp b/SurrealEngine/Packages/Engine/Actors/UActor_PhysWalking.cpp
+index b7713d5..0a4d543 100644
+--- a/SurrealEngine/Packages/Engine/Actors/UActor_PhysWalking.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/UActor_PhysWalking.cpp
+@@ -249,6 +249,8 @@ void UActor::TickWalking(float elapsed)
+ 					// (|normal z| < 0.2) counted before, so a ledge edge or a steep bank gave no HitWall
+ 					// and no slide: a bot walking into it never adjusted (jump or go around) and stayed put.
+ 					FireHitWall(hit);
++					if (Physics() != PHYS_Walking)
++						return; // HitWall made it jump (PickWallAdjust): keep the velocity it was given
+ 
+ 					vec3 alignedDelta = (moveDelta - hit.Normal * dot(moveDelta, hit.Normal)) * (1.0f - hit.Fraction);
+ 					if (dot(moveDelta, alignedDelta) >= 0.0f) // Don't end up going backwards
+@@ -258,6 +260,8 @@ void UActor::TickWalking(float elapsed)
+ 						if (hit.Fraction < 1.0f)
+ 						{
+ 							FireHitWall(hit);
++							if (Physics() != PHYS_Walking)
++								return;
+ 						}
+ 					}
+ 					else
+@@ -282,6 +286,13 @@ void UActor::TickWalking(float elapsed)
+ 		}
+ 	}
+ 
++	// The script can change the physics during the move (HitWall, Falling). A bot that hits a ledge
++	// lip jumps from HitWall (PickWallAdjust sets Velocity.Z = JumpZ and PHYS_Falling); recomputing the
++	// velocity from the displacement here, with Z = 0, took the jump away. The bot then dropped off the
++	// ledge instead of jumping the gap: in DM-Deck16][ it fell into the slime from the walkways.
++	if (Physics() != PHYS_Walking)
++		return;
++
+ 	RecomputeVelocityFromDisplacement(elapsed);
+ 	Velocity().z = 0.0f;
+ }
+-- 
+2.56.1.windows.2
+

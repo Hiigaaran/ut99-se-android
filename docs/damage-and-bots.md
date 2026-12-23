@@ -296,10 +296,57 @@ muertes entre bots.
 Para quien juegue: si los bots parecen torpes, revisar la dificultad en el menú de práctica. El juego
 la guarda en `SE-User.ini` (sección `[Botpack.ChallengeBotInfo]`, `Difficulty` y `bAdjustSkill`).
 
+### El ácido otra vez (arreglos 17 y 18)
+
+Con los mismos bots en los dos motores (habilidad 1), en SurrealEngine morían 4 a 9 bots por corrida en
+el ácido de DM-Deck16][, y en el original 0 a 2.
+
+Primero se descartó la salida del ácido. `DTSlime` pone a un bot en 7 puntos fijos del ácido. El ácido
+mata en unos 3 segundos en los dos motores, y los bots salen más o menos igual (9 de 14 en el original,
+6 de 14 en SurrealEngine; la muestra es chica). Desde esos puntos los dos motores ven alcanzables los
+mismos nodos de ruta (106 de 112 iguales) y eligen rutas parecidas. Lo que cambia es cuántas veces caen:
+en el original 2 a 6 caídas al ácido por corrida, en SurrealEngine 11 a 13.
+
+Registrando cada caída se vio dónde. En tres bordes sobre el ácido, el bot del original salta y el de
+SurrealEngine se deja caer (velocidad vertical 0):
+
+| Borde | Original: salta / se cae | SurrealEngine: salta / se cae |
+|---|---|---|
+| (800, -300, -1050), hacia el escudo | 10 / 2 | 3 / 37 |
+| (700, 900, -800) | 11 / 1 | 5 / 27 |
+| (1100, 900, -750) | 18 / 1 | 0 / 11 |
+
+17. **El salto contra un borde se perdía.** Cuando un bot que camina choca con el borde de una
+    plataforma más alta, `HitWall` llama a `PickWallAdjust`, que lo hace saltar (`Velocity.Z = JumpZ`,
+    `PHYS_Falling`). Pero el movimiento a pie seguía: se deslizaba por la pared, volvía a buscar el piso
+    y al final recalculaba la velocidad a partir del desplazamiento, con Z en 0. El salto desaparecía y
+    el bot caía al hueco. Ahora, si el script cambia la física durante el movimiento, el movimiento a pie
+    termina ahí y conserva la velocidad que le dio el script.
+18. **El destino del salto de `PickWallAdjust`.** El arreglo 14 lo ponía donde cae un salto a toda
+    velocidad (unas 300 unidades adelante). En el original el destino no cambia: en los 10 saltos medidos
+    sobre el borde del escudo, el bot seguía apuntando al escudo, 100 unidades adelante y 28 más arriba.
+    Con 300 unidades el bot saltaba más allá de la plataforma y caía al ácido. Ahora `PickWallAdjust` no
+    toca el destino.
+
+Resultado, 2 corridas por motor con los mismos 4 bots, 4 minutos cada una:
+
+| Medida | UT original (PC) | Antes | Arreglos 17 y 18 |
+|---|---|---|---|
+| Caídas al ácido | 2 a 6 | 11 a 13 | 4 y 4 |
+| Muertes en el ácido | 0 a 2 | 4 a 9 | 3 y 2 |
+| Caídas con salto | 90 a 124 | 69 a 87 | 166 a 200 |
+| Muertes entre bots | 14 a 21 | 14 a 21 | 13 y 15 |
+| Segundos atascado | 2,6 a 4,3 % | 5,1 a 6,8 % | 4,5 a 5,0 % |
+
+Quedan algunas caídas más que en el original. Varias empiezan con el destino en el mismo lugar del
+bot: vienen del otro caso de `PickWallAdjust`, que mueve al bot 1 unidad hacia un costado. No se midió
+cuánto se aparta el original en ese caso. Los bots de SurrealEngine también saltan más veces que los del
+original.
+
 ### Pendiente
 
-- **Ácido.** Con los mismos bots, en SurrealEngine mueren 6 o 7 por corrida en el ácido de
-  DM-Deck16][, en el original ninguno. Casi todos huyendo (`Retreating`) o paseando.
+- **Ácido.** Quedan 2 o 3 muertes por corrida en el ácido de DM-Deck16][, contra 0 a 2 en el
+  original. Falta medir hacia dónde se aparta el original cuando `PickWallAdjust` no puede saltar.
 - **DM-Turbine.** Los bots siguen algo más lentos que en el original.
 - **Consola en el teléfono.** La consola (`CON`) se abre, pero no recibe texto enviado por adb. Falta ver
   si pasa lo mismo con el teclado del teléfono.
