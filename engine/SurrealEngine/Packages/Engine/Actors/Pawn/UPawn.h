@@ -34,8 +34,8 @@ public:
 	float GetSpeed();
 
 	bool TickRotateTo(const vec3& target);
-	bool TickMoveTo(const vec3& target);
-	bool AimMoveAcceleration(const vec3& target);
+	bool TickMoveTo(const vec3& target, UActor* targetActor = nullptr);
+	bool AimMoveAcceleration(const vec3& target, UActor* targetActor = nullptr);
 	void StartMoveAcceleration(const vec3& target);
 
 	// Returns true if any of the several points of other is visible (origin, top, bottom)

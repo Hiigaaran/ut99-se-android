@@ -30,7 +30,7 @@ void UPawn::Tick(float elapsed)
 			{
 				Focus() = MoveTarget()->Location();
 				TickRotateTo(Focus());
-				if (TickMoveTo(MoveTarget()->Location()))
+				if (TickMoveTo(MoveTarget()->Location(), MoveTarget()))
 					StateFrame->SetLatentState(LatentRunState::Continue);
 			}
 			else
@@ -241,11 +241,11 @@ bool UPawn::TickRotateTo(const vec3& target)
 	return (std::abs(DesiredRotation().Yaw - (Rotation().Yaw & 0xffff)) < doneAngle) || (std::abs(DesiredRotation().Yaw - (Rotation().Yaw & 0xffff)) > 0xffff - doneAngle);
 }
 
-bool UPawn::TickMoveTo(const vec3& target)
+bool UPawn::TickMoveTo(const vec3& target, UActor* targetActor)
 {
 	if (MoveTimer() <= 0.0f)
 		return true;
-	return AimMoveAcceleration(target);
+	return AimMoveAcceleration(target, targetActor);
 }
 
 // At the start of a move: aim the acceleration at the target, or stop pushing if the pawn
@@ -268,17 +268,28 @@ void UPawn::StartMoveAcceleration(const vec3& target)
 // physics step: a bot pushing into a wall hit it again, HitWall set MoveTimer to -1, and the new
 // move ended before it ever changed the acceleration. The bot stayed against the wall for good,
 // trying its 1-unit wall adjustments, with every new move aborted the same way.
-bool UPawn::AimMoveAcceleration(const vec3& target)
+//
+// Walking, a move ends when the pawn is within a few units of the target (a pawn target: when they
+// touch, as it can't get closer), and the pawn stops pushing. It used to end as soon as the target
+// was less than a fifth of a second away (89 units at full speed) and keep the acceleration: a bot
+// "reached" a path node on a step well before it, the route from where it stood led back to the
+// previous node, and it walked back and forth between the two (DM-Turbine).
+bool UPawn::AimMoveAcceleration(const vec3& target, UActor* targetActor)
 {
 	if (Physics() == PHYS_Walking)
 	{
 		vec2 delta = target.xy() - Location().xy();
-		float distSqr = dot(delta, delta);
-		float velocitySqr = dot(Velocity(), Velocity());
-		if (distSqr < 1.0f || distSqr < velocitySqr * 0.05f)
+		float dist = length(delta);
+		float reach = 8.0f;
+		if (targetActor && UObject::TryCast<UPawn>(targetActor) && targetActor->bBlockActors())
+			reach = std::max(reach, targetActor->CollisionRadius() + CollisionRadius() + 2.0f);
+		if (dist < reach)
+		{
+			Acceleration() = vec3(0.0f);
 			return true;
+		}
 
-		Acceleration() = vec3(normalize(delta) * AccelRate(), 0.0f);
+		Acceleration() = vec3(delta / dist * AccelRate(), 0.0f);
 	}
 	else
 	{
