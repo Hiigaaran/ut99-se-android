@@ -7,6 +7,7 @@
 #include "PackageWriter.h"
 #include "Utils/File.h"
 #include "Utils/StrTools.h"
+#include "Utils/Logger.h"
 #include "VM/NativeFunc.h"
 #include "Packages/ConSys/UConAudioList.h"
 #include "Packages/ConSys/UConCamera.h"
@@ -393,6 +394,12 @@ Package* PackageManager::LoadMap(const std::string& path)
 			mapFilename.replace_filename(mapName); // Workaround against case sensitivity problems under Linux.
 	}
 
+	// A map downloaded from a server (Engine sets its cache file with SetPackageFile) comes first:
+	// it is the one whose GUID the server asked for.
+	auto cached = packageFilenames.find(NameString(mapFilename.stem().string()));
+	if (cached != packageFilenames.end() && fs::exists(cached->second))
+		return GC::Alloc<Package>(this, mapFilename.stem().string(), cached->second);
+
 	// Check the map name against the map folders we know
 	// This should work if path only contains the map name and not any "."s or ".."s
 	for (auto& folder : mapFolders)
@@ -669,7 +676,16 @@ void PackageManager::DelayLoadNow()
 
 		UObject* obj = delayLoads.back();
 		delayLoads.pop_back();
-		obj->LoadNow();
+		try
+		{
+			obj->LoadNow();
+		}
+		catch (const std::exception& e)
+		{
+			// One object that does not load (a mod package this loader cannot read yet) must not
+			// leave the rest of the queue pending: every later load would stop on it and fail too.
+			LogMessage("Could not load " + obj->Name.ToString() + ": " + e.what());
+		}
 	}
 }
 

@@ -5,6 +5,7 @@
 #include "Utils/Convert.h"
 #include "MurmurHash3/MurmurHash3.h"
 #include <algorithm>
+#include <filesystem>
 
 static uint32_t HashIniString(const std::string& str)
 {
@@ -20,7 +21,10 @@ static uint32_t HashIniString(const std::string& str)
 
 IniFile::IniFile(const std::string& filename)
 {
-	std::string text = File::read_all_text(filename);
+	// A config file that does not exist yet (a mod's own ini, on a client that just downloaded the
+	// mod) reads as empty, so every value keeps its default.
+	std::error_code ec;
+	std::string text = std::filesystem::exists(filename, ec) ? File::read_all_text(filename) : std::string();
 	size_t pos = 0;
 	std::string line;
 	std::string sectionName;

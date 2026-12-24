@@ -211,7 +211,10 @@ namespace
 
 bool DecompressUz(const std::vector<uint8_t>& in, std::vector<uint8_t>& out, std::string& fileName, std::string& error)
 {
-	if (in.size() < 5 || ReadU32(in.data()) != 1234)
+	// 5678 is a variant some servers' redirects use (not written by ucc 436, 451 or 469, but read
+	// by them): one more run length stage between Huffman and move-to-front.
+	uint32_t signature = in.size() >= 5 ? ReadU32(in.data()) : 0;
+	if (signature != 1234 && signature != 5678)
 	{
 		error = "not a .uz file";
 		return false;
@@ -233,6 +236,15 @@ bool DecompressUz(const std::vector<uint8_t>& in, std::vector<uint8_t>& out, std
 	{
 		error = "bad Huffman data in .uz file";
 		return false;
+	}
+	if (signature == 5678)
+	{
+		if (!UndoRunLength(a, b))
+		{
+			error = "bad run length data in .uz file";
+			return false;
+		}
+		a.swap(b);
 	}
 	UndoMoveToFront(a);
 	if (!UndoBurrowsWheeler(a, b))

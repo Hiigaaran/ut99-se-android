@@ -1,20 +1,33 @@
 
 #include "Precomp.h"
 #include "UTextBuffer.h"
+#include "Utils/Logger.h"
 
 void UTextBuffer::Load(ObjectStream* stream)
 {
-	UObject::Load(stream);
-
-	Pos = stream->ReadUInt32();
-	Top = stream->ReadUInt32();
-
-	int size = stream->ReadIndex();
-	if (size > 0)
+	try
 	{
-		Text.resize(size);
-		stream->ReadBytes(&Text[0], size);
-		if (!Text.empty() && Text.back() == 0) Text.pop_back();
+		UObject::Load(stream);
+
+		Pos = stream->ReadUInt32();
+		Top = stream->ReadUInt32();
+
+		int size = stream->ReadIndex();
+		if (size > 0)
+		{
+			Text.resize(size);
+			stream->ReadBytes(&Text[0], size);
+			if (!Text.empty() && Text.back() == 0) Text.pop_back();
+		}
+	}
+	catch (const std::exception& e)
+	{
+		// Some obfuscated mod packages (NPLoader) put a bogus property in their ScriptText objects.
+		// The text is only the class source, which nothing needs to run it, so it stays empty.
+		LogMessage("Ignoring unreadable text " + Name.ToString() + ": " + e.what());
+		Pos = 0;
+		Top = 0;
+		Text.clear();
 	}
 }
 
