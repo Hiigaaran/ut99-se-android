@@ -2431,6 +2431,16 @@ void Engine::UpdateInput(float timeElapsed)
 	if (timeElapsed <= 0.0f)
 		return;
 
+	// Buttons let go in the same frame they were pressed were held through one tick: release them now.
+	for (const std::string& name : deferredButtonReleases)
+	{
+		if (viewport->Actor())
+			viewport->Actor()->SetBool(name, false);
+		activeInputButtons.erase(name);
+	}
+	deferredButtonReleases.clear();
+	buttonsPressedThisFrame.clear();
+
 	TickWindow();
 	if (tickDebugger)
 		tickDebugger();
@@ -2890,6 +2900,8 @@ void Engine::Key(std::string key)
 
 void Engine::ReleaseAllInput()
 {
+	buttonsPressedThisFrame.clear();
+	deferredButtonReleases.clear();
 	for (auto it = activeInputButtons.begin(); it != activeInputButtons.end();)
 	{
 		if (viewport->Actor())
@@ -2938,7 +2950,13 @@ void Engine::InputEvent(EInputKey key, EInputType type, int delta)
 		{
 			for (auto it = activeInputButtons.begin(); it != activeInputButtons.end();)
 			{
-				if (it->second == key)
+				if (it->second == key && buttonsPressedThisFrame.count(it->first))
+				{
+					// A quick tap: the game hasn't seen the button yet (a spectator's Fire, for example)
+					deferredButtonReleases.insert(it->first);
+					++it;
+				}
+				else if (it->second == key)
 				{
 					if (viewport->Actor())
 						viewport->Actor()->SetBool(it->first, false);
@@ -3069,6 +3087,8 @@ void Engine::InputCommand(const std::string& commands, EInputKey key, int delta)
 			if (command == "button" && args.size() == 2)
 			{
 				activeInputButtons[args[1]] = key;
+				buttonsPressedThisFrame.insert(args[1]);
+				deferredButtonReleases.erase(args[1]);
 			}
 			else if (command == "axis" && args.size() == 3)
 			{

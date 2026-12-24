@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Utils/Logger.h"
+#include <set>
 #include "Net/NetClientWorld.h"
 #include "Math/vec.h"
 #include "Math/mat.h"
@@ -264,6 +265,8 @@ public:
 	};
 
 	std::map<std::string, EInputKey> activeInputButtons;
+	std::set<std::string> buttonsPressedThisFrame; // a tap shorter than a frame still counts for one tick
+	std::set<std::string> deferredButtonReleases;
 	std::map<std::string, ActiveInputAxis> activeInputAxes;
 
 	std::function<void()> tickDebugger;

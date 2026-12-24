@@ -5,6 +5,7 @@
 #include "Packages/Engine/Actors/UActor.h"
 #include "Properties/UProperty.h"
 #include "Properties/UBoolProperty.h"
+#include "Properties/UByteProperty.h"
 #include "Package/Package.h"
 #include "Package/PackageManager.h"
 #include "VM/ScriptCall.h"
@@ -320,7 +321,11 @@ void UObject::SetInt(const NameString& name, uint32_t value)
 void UObject::SetBool(const NameString& name, bool value)
 {
 	UProperty* prop = GetMemberProperty(name);
-	static_cast<UBoolProperty*>(prop)->SetBool(PropertyData.Ptr(prop), value);
+	// Input buttons are bytes in UT (input byte bFire), bools in some other games.
+	if (UObject::TryCast<UByteProperty>(prop))
+		*static_cast<uint8_t*>(PropertyData.Ptr(prop)) = value ? 1 : 0;
+	else
+		static_cast<UBoolProperty*>(prop)->SetBool(PropertyData.Ptr(prop), value);
 }
 
 void UObject::SetFloat(const NameString& name, float value)
