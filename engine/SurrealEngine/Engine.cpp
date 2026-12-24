@@ -379,7 +379,10 @@ void Engine::Run()
 		}
 		else if (NetClientMode && (!ClientTravelInfo.URL.Map.empty() || ClientTravelInfo.TravelToEntryLevel))
 		{
+			std::string notice = AntiCheatNotice();
 			LeaveNetGame();
+			if (!notice.empty())
+				ShowProgressMessage("Disconnected", notice);
 		}
 
 		if (ClientTravelInfo.URL.HasOption("restart"))
@@ -1228,6 +1231,20 @@ void Engine::JoinServer(UnrealURL url, bool serverTravel)
 	}
 }
 
+// The server runs an anti-cheat mod that needs native modules (Windows or Linux x86 libraries),
+// which no Android client can load: such servers disconnect it.
+std::string Engine::AntiCheatNotice() const
+{
+	for (const auto& entry : netPackageMap)
+	{
+		std::string name = entry.Name;
+		for (char& c : name) c = (char)std::tolower((unsigned char)c);
+		if (name.rfind("nploader", 0) == 0 || name.rfind("acev", 0) == 0 || name.rfind("iace", 0) == 0)
+			return "This server uses the ACE anti-cheat (" + entry.Name + "), which needs native Windows or Linux modules. It can't be played from Android.";
+	}
+	return {};
+}
+
 void Engine::LeaveNetGame()
 {
 	if (netConnection)
@@ -2002,6 +2019,14 @@ std::string Engine::ConsoleCommand(UObject* context, const std::string& commandl
 	if (command == "exit" || command == "quit")
 	{
 		quit = true;
+#ifdef __ANDROID__
+		// An anti-cheat mod (ACE through NPLoader) closes the game when its native modules are
+		// missing, which they always are on Android: tell the launcher why.
+		std::string notice = AntiCheatNotice();
+		const char* errorFile = std::getenv("SURREAL_ERROR_FILE");
+		if (!notice.empty() && errorFile)
+			File::write_all_text(errorFile, "SERVER:" + notice);
+#endif
 	}
 	else if (command == "timedemo" && args.size() == 2)
 	{

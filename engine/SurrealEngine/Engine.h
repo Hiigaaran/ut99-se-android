@@ -107,6 +107,7 @@ public:
 	UnrealURL netJoinURL;   // the server address and options of the current network game
 	void JoinServer(UnrealURL url, bool serverTravel = false);
 	void LeaveNetGame();
+	std::string AntiCheatNotice() const;
 	void ShowNetScreen(const std::vector<std::string>& lines);
 	void ShowDownloadProgress(const std::string& fileName, uint64_t received, uint64_t size);
 	std::chrono::steady_clock::time_point netScreenTime;
