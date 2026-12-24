@@ -348,5 +348,7 @@ original.
 - **Ácido.** Quedan 2 o 3 muertes por corrida en el ácido de DM-Deck16][, contra 0 a 2 en el
   original. Falta medir hacia dónde se aparta el original cuando `PickWallAdjust` no puede saltar.
 - **DM-Turbine.** Los bots siguen algo más lentos que en el original.
-- **Consola en el teléfono.** La consola (`CON`) se abre, pero no recibe texto enviado por adb. Falta ver
-  si pasa lo mismo con el teclado del teléfono.
+- **Consola en el teléfono (resuelto, parche 0033).** `CON` abre la consola de UWindow en modo rápido:
+  el juego sigue y `bUWindowActive` queda en falso, aunque la consola está en el estado `UWindow`. El motor
+  solo miraba `bUWindowActive`, así que no abría el teclado y descartaba las letras. Ahora mira también el
+  estado. Probado en el emulador con el teclado virtual: texto, borrar y Enter en la consola y en el chat.

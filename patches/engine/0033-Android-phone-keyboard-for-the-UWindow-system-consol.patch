@@ -1,0 +1,50 @@
+From 6801e686efe662077e1f0bb4d0c9777589a33b5a Mon Sep 17 00:00:00 2001
+From: Hiigaaran <7771808+Hiigaaran@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 00:39:18 -0300
+Subject: [PATCH] Android: phone keyboard for the UWindow system console
+
+The console key opens UWindow in quick mode: bUWindowActive stays false while the
+console sits in state UWindow. The text-input check and the focused edit box lookup
+only looked at bUWindowActive, so the keyboard never opened for the console and
+typed characters were dropped (no bKeyDown on the edit box). Both now treat the
+console state UWindow as open.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ SurrealEngine/Engine.cpp | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/SurrealEngine/Engine.cpp b/SurrealEngine/Engine.cpp
+index ae16e32..1208cbd 100644
+--- a/SurrealEngine/Engine.cpp
++++ b/SurrealEngine/Engine.cpp
+@@ -2512,9 +2512,16 @@ static void SetScriptBoolProperty(UObject* obj, const char* name, bool value)
+ }
+ 
+ // The UWindow edit box that currently takes typed text, if any
++// UWindow is open: the menu (bUWindowActive), or the console key's "quick" mode (bQuickKeyEnable),
++// where the game keeps running and bUWindowActive stays false but the console is in state UWindow.
++static bool IsUWindowOpen(UObject* console)
++{
++	return console && (GetScriptBoolProperty(console, "bUWindowActive") || console->GetStateName() == NameString("UWindow"));
++}
++
+ static UObject* GetUWindowFocusedEditBox(UObject* console)
+ {
+-	if (!GetScriptBoolProperty(console, "bUWindowActive"))
++	if (!IsUWindowOpen(console))
+ 		return nullptr;
+ 	UObject* focus = GetScriptObjectProperty(GetScriptObjectProperty(console, "Root"), "KeyFocusWindow");
+ 	if (focus && focus->IsA("UWindowEditBox") &&
+@@ -2562,7 +2569,7 @@ static bool GetUWindowCanvasRect(UObject* console, UObject* win, float& x, float
+ 
+ static bool IsUWindowTextInputActive(UObject* console)
+ {
+-	if (!GetScriptBoolProperty(console, "bUWindowActive"))
++	if (!IsUWindowOpen(console))
+ 		return false;
+ 
+ 	// The UWindow system console window (` key) has an edit line that always takes keys
+-- 
+2.56.1.windows.2
+

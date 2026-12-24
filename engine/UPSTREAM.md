@@ -52,6 +52,7 @@ They apply on top of the base commit with `git am`.
 | 0030 | `Falling` event when a walking pawn steps off a ledge; `EAdjustJump` aims at `Destination` with the current vertical speed; `PickWallAdjust` jump destination; walking reach fails through pain zones; `SetCollision(false)` ends touches; reverts the ramp floor re-check of 0029 |
 | 0031 | Pawn pitch: `UPawn::TickRotating` holds the desired pitch within `RotationRate.Pitch` upward too (it used `max`, so bots looked 17 degrees up) |
 | 0032 | Walking: when the script changes the physics during the move (HitWall → `PickWallAdjust` jump), the walking tick stops and keeps that velocity; `PickWallAdjust` no longer moves `Destination` when it jumps |
+| 0033 | Android: the console key's UWindow system console (quick mode, `bUWindowActive` false, state `UWindow`) opens the phone keyboard and takes its text |
 
 Most changes are under `#ifdef __ANDROID__` or in Android-only files, so desktop builds behave
 as upstream.
