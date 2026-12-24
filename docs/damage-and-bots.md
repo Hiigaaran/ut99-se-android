@@ -343,11 +343,47 @@ bot: vienen del otro caso de `PickWallAdjust`, que mueve al bot 1 unidad hacia u
 cuánto se aparta el original en ese caso. Los bots de SurrealEngine también saltan más veces que los del
 original.
 
+### DM-Turbine: el fin de un movimiento (arreglo 19)
+
+Con la misma dificultad en los dos motores (habilidad 1), en DM-Turbine los bots de SurrealEngine
+recorrían 165 u/s contra 194 del original y pasaban el 20 % del tiempo atascados (el original, 4 %).
+Casi todo era un solo bot: 150 segundos yendo y viniendo entre `PlayerStart6` y `PathNode81`, un
+nodo 42 unidades más alto, en un escalón.
+
+Para ver cómo termina un movimiento se usó `DTWalk`, un pawn sin IA que camina de un punto al otro
+con `MoveTo` y con `MoveToward`, en los dos motores:
+
+| | UT original | SurrealEngine antes | SurrealEngine ahora |
+|---|---|---|---|
+| Distancia horizontal al terminar el movimiento | unas 6 u (a 10 u todavía no termina) | 89 u (a 400 u/s) | menos de 8 u |
+| Aceleración al terminar | 0: el pawn frena | la misma: sigue caminando | 0 |
+
+SurrealEngine daba por llegado un destino cuando faltaba menos de un quinto de segundo (89 unidades a
+toda velocidad) y dejaba la aceleración puesta. El bot «llegaba» a `PathNode81` desde abajo del
+escalón, la ruta desde donde estaba lo mandaba de vuelta a `PlayerStart6`, y así una y otra vez.
+Ahora el movimiento termina a menos de 8 unidades (si el destino es un pawn, cuando se tocan, porque
+no se puede acercar más) y la aceleración vuelve a 0.
+
+El original además frena a la mitad en los dos últimos pasos antes del destino. Se probó copiarlo,
+pero en DM-Deck16][ los bots caían más al ácido (11 y 10 por corrida, contra 4 a 11 antes): un bot que
+frenaba junto a un borde saltaba con menos velocidad. Se dejó afuera.
+
+4 bots, 4 minutos por corrida:
+
+| Mapa | Medida | UT original (PC) | SurrealEngine antes | SurrealEngine ahora |
+|---|---|---|---|---|
+| DM-Turbine | distancia recorrida (u/s por bot) | 193 a 211 | 165 | 192 y 196 |
+| DM-Turbine | segundos atascado (todo) | 2,9 a 4,6 % | 20 % | 3,5 % (7 % con el frenado) |
+| DM-Deck16][ | distancia recorrida (u/s por bot) | 208 a 232 | 207 a 233 | 225 y 233 |
+| DM-Deck16][ | segundos atascado (todo) | 2,5 a 9,8 % | 4,5 a 7 % | 3,9 y 4,7 % |
+| DM-Deck16][ | caídas al ácido | 2 a 6 | 4 a 11 | 8 y 8 |
+
 ### Pendiente
 
 - **Ácido.** Quedan 2 o 3 muertes por corrida en el ácido de DM-Deck16][, contra 0 a 2 en el
   original. Falta medir hacia dónde se aparta el original cuando `PickWallAdjust` no puede saltar.
-- **DM-Turbine.** Los bots siguen algo más lentos que en el original.
+- **DM-Turbine (resuelto, arreglo 19, parche 0037).** Los bots recorren lo mismo que en el original.
+- **Muertes entre bots.** Siguen más bajas que en el original (11 a 18 contra 15 a 35 por corrida).
 - **Consola en el teléfono (resuelto, parche 0033).** `CON` abre la consola de UWindow en modo rápido:
   el juego sigue y `bUWindowActive` queda en falso, aunque la consola está en el estado `UWindow`. El motor
   solo miraba `bUWindowActive`, así que no abría el teclado y descartaba las letras. Ahora mira también el

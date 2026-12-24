@@ -1,0 +1,101 @@
+From 7d7da0a49f7d2e3e68d76e1b6ffa7b90f5edd797 Mon Sep 17 00:00:00 2001
+From: Hiigaaran <7771808+Hiigaaran@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 02:08:05 -0300
+Subject: [PATCH] Bots: a walking move ends at the target, not 89 units before
+ it
+
+A walking MoveTo/MoveToward ended once the target was less than a fifth of a
+second away (89 units at full speed) and left the acceleration on. In UT the
+move ends a few units from the target and the pawn stops pushing (measured
+with an AI-less pawn on both engines). On DM-Turbine a bot "reached" a path
+node on a step far too early, the route from where it stood led back to the
+previous node, and it walked between the two for minutes.
+
+Now the move ends within 8 units (a blocking pawn target: when the two
+touch) and the acceleration is cleared.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../Packages/Engine/Actors/Pawn/UPawn.h       |  4 +--
+ .../Engine/Actors/Pawn/UPawn_Tick.cpp         | 27 +++++++++++++------
+ 2 files changed, 21 insertions(+), 10 deletions(-)
+
+diff --git a/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn.h b/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn.h
+index f13430d..f8f6ade 100644
+--- a/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn.h
++++ b/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn.h
+@@ -34,8 +34,8 @@ public:
+ 	float GetSpeed();
+ 
+ 	bool TickRotateTo(const vec3& target);
+-	bool TickMoveTo(const vec3& target);
+-	bool AimMoveAcceleration(const vec3& target);
++	bool TickMoveTo(const vec3& target, UActor* targetActor = nullptr);
++	bool AimMoveAcceleration(const vec3& target, UActor* targetActor = nullptr);
+ 	void StartMoveAcceleration(const vec3& target);
+ 
+ 	// Returns true if any of the several points of other is visible (origin, top, bottom)
+diff --git a/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Tick.cpp b/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Tick.cpp
+index a86368a..4a35697 100644
+--- a/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Tick.cpp
++++ b/SurrealEngine/Packages/Engine/Actors/Pawn/UPawn_Tick.cpp
+@@ -30,7 +30,7 @@ void UPawn::Tick(float elapsed)
+ 			{
+ 				Focus() = MoveTarget()->Location();
+ 				TickRotateTo(Focus());
+-				if (TickMoveTo(MoveTarget()->Location()))
++				if (TickMoveTo(MoveTarget()->Location(), MoveTarget()))
+ 					StateFrame->SetLatentState(LatentRunState::Continue);
+ 			}
+ 			else
+@@ -241,11 +241,11 @@ bool UPawn::TickRotateTo(const vec3& target)
+ 	return (std::abs(DesiredRotation().Yaw - (Rotation().Yaw & 0xffff)) < doneAngle) || (std::abs(DesiredRotation().Yaw - (Rotation().Yaw & 0xffff)) > 0xffff - doneAngle);
+ }
+ 
+-bool UPawn::TickMoveTo(const vec3& target)
++bool UPawn::TickMoveTo(const vec3& target, UActor* targetActor)
+ {
+ 	if (MoveTimer() <= 0.0f)
+ 		return true;
+-	return AimMoveAcceleration(target);
++	return AimMoveAcceleration(target, targetActor);
+ }
+ 
+ // At the start of a move: aim the acceleration at the target, or stop pushing if the pawn
+@@ -268,17 +268,28 @@ void UPawn::StartMoveAcceleration(const vec3& target)
+ // physics step: a bot pushing into a wall hit it again, HitWall set MoveTimer to -1, and the new
+ // move ended before it ever changed the acceleration. The bot stayed against the wall for good,
+ // trying its 1-unit wall adjustments, with every new move aborted the same way.
+-bool UPawn::AimMoveAcceleration(const vec3& target)
++//
++// Walking, a move ends when the pawn is within a few units of the target (a pawn target: when they
++// touch, as it can't get closer), and the pawn stops pushing. It used to end as soon as the target
++// was less than a fifth of a second away (89 units at full speed) and keep the acceleration: a bot
++// "reached" a path node on a step well before it, the route from where it stood led back to the
++// previous node, and it walked back and forth between the two (DM-Turbine).
++bool UPawn::AimMoveAcceleration(const vec3& target, UActor* targetActor)
+ {
+ 	if (Physics() == PHYS_Walking)
+ 	{
+ 		vec2 delta = target.xy() - Location().xy();
+-		float distSqr = dot(delta, delta);
+-		float velocitySqr = dot(Velocity(), Velocity());
+-		if (distSqr < 1.0f || distSqr < velocitySqr * 0.05f)
++		float dist = length(delta);
++		float reach = 8.0f;
++		if (targetActor && UObject::TryCast<UPawn>(targetActor) && targetActor->bBlockActors())
++			reach = std::max(reach, targetActor->CollisionRadius() + CollisionRadius() + 2.0f);
++		if (dist < reach)
++		{
++			Acceleration() = vec3(0.0f);
+ 			return true;
++		}
+ 
+-		Acceleration() = vec3(normalize(delta) * AccelRate(), 0.0f);
++		Acceleration() = vec3(delta / dist * AccelRate(), 0.0f);
+ 	}
+ 	else
+ 	{
+-- 
+2.56.1.windows.2
+
