@@ -557,6 +557,11 @@ public class LauncherActivity extends Activity {
         String log = tail(readText(new File(paths.errorFile.getPath() + ".log"), 200_000), 40);
         //noinspection ResultOfMethodCallIgnored
         paths.errorFile.delete();
+        if (error.startsWith("SERVER:")) {
+            // The engine closed because the server needs something Android can't run (ACE anti-cheat)
+            showMessage("Servidor no compatible", "Este servidor usa el anti-trampas ACE, que necesita módulos nativos de Windows o Linux. No se puede jugar desde Android.\n\n" + error.substring(7));
+            return;
+        }
         showMessage("El motor se detuvo", error + (log.isEmpty() ? "" : "\n\nÚltimas líneas del log:\n" + log));
     }
 

@@ -52,7 +52,9 @@ Unreal Gold.
   - servidores con contraseña (se pide y se recuerda) y modo espectador;
   - los paquetes que falten se bajan del servidor, por su redirect HTTP (también `.uz`) o por la
     conexión, con una pantalla de avance, y quedan en `Cache/`;
-  - cuando el servidor cambia de mapa, el juego se reconecta y carga el siguiente.
+  - cuando el servidor cambia de mapa, el juego se reconecta y carga el siguiente;
+  - **los servidores con el anti-trampas ACE (NPLoader) no se pueden jugar desde Android**: ACE
+    necesita módulos nativos de Windows o Linux y desconecta al jugador. El launcher lo avisa.
 - **Juegos.** Unreal Tournament (paquetes v432 o superior, probado con 436 y 451) y Unreal Gold (225–227).
   UT 400 (CD original de 1999) se reconoce por sus paquetes v68; sin probar todavía con datos 400 reales
   (ver [docs/v400.md](docs/v400.md)).

@@ -1,0 +1,125 @@
+From 53438bd7c4c7f94f0132bdac068edf53f83653ee Mon Sep 17 00:00:00 2001
+From: Hiigaaran <7771808+Hiigaaran@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 01:27:07 -0300
+Subject: [PATCH 35/36] Input buttons: byte buttons and taps shorter than a
+ frame
+
+UT declares its input buttons (bFire, bAltFire...) as bytes. SetBool wrote
+them as a bool bitfield, so "Button bFire" never set bFire and a spectator's
+Fire never reached the server (ServerMove sends the fire flag from bFire):
+the spectator could not cycle through the players. SetBool now writes a byte
+property as 0 or 1.
+
+A press and release that arrive in the same frame (a quick tap on a phone)
+are now held through one tick, so the game always sees the button.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ SurrealEngine/Engine.cpp                | 22 +++++++++++++++++++++-
+ SurrealEngine/Engine.h                  |  3 +++
+ SurrealEngine/Packages/Core/UObject.cpp |  7 ++++++-
+ 3 files changed, 30 insertions(+), 2 deletions(-)
+
+diff --git a/SurrealEngine/Engine.cpp b/SurrealEngine/Engine.cpp
+index 1208cbd..ecfd81f 100644
+--- a/SurrealEngine/Engine.cpp
++++ b/SurrealEngine/Engine.cpp
+@@ -2431,6 +2431,16 @@ void Engine::UpdateInput(float timeElapsed)
+ 	if (timeElapsed <= 0.0f)
+ 		return;
+ 
++	// Buttons let go in the same frame they were pressed were held through one tick: release them now.
++	for (const std::string& name : deferredButtonReleases)
++	{
++		if (viewport->Actor())
++			viewport->Actor()->SetBool(name, false);
++		activeInputButtons.erase(name);
++	}
++	deferredButtonReleases.clear();
++	buttonsPressedThisFrame.clear();
++
+ 	TickWindow();
+ 	if (tickDebugger)
+ 		tickDebugger();
+@@ -2890,6 +2900,8 @@ void Engine::Key(std::string key)
+ 
+ void Engine::ReleaseAllInput()
+ {
++	buttonsPressedThisFrame.clear();
++	deferredButtonReleases.clear();
+ 	for (auto it = activeInputButtons.begin(); it != activeInputButtons.end();)
+ 	{
+ 		if (viewport->Actor())
+@@ -2938,7 +2950,13 @@ void Engine::InputEvent(EInputKey key, EInputType type, int delta)
+ 		{
+ 			for (auto it = activeInputButtons.begin(); it != activeInputButtons.end();)
+ 			{
+-				if (it->second == key)
++				if (it->second == key && buttonsPressedThisFrame.count(it->first))
++				{
++					// A quick tap: the game hasn't seen the button yet (a spectator's Fire, for example)
++					deferredButtonReleases.insert(it->first);
++					++it;
++				}
++				else if (it->second == key)
+ 				{
+ 					if (viewport->Actor())
+ 						viewport->Actor()->SetBool(it->first, false);
+@@ -3069,6 +3087,8 @@ void Engine::InputCommand(const std::string& commands, EInputKey key, int delta)
+ 			if (command == "button" && args.size() == 2)
+ 			{
+ 				activeInputButtons[args[1]] = key;
++				buttonsPressedThisFrame.insert(args[1]);
++				deferredButtonReleases.erase(args[1]);
+ 			}
+ 			else if (command == "axis" && args.size() == 3)
+ 			{
+diff --git a/SurrealEngine/Engine.h b/SurrealEngine/Engine.h
+index e73aac3..695214b 100644
+--- a/SurrealEngine/Engine.h
++++ b/SurrealEngine/Engine.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "Utils/Logger.h"
++#include <set>
+ #include "Net/NetClientWorld.h"
+ #include "Math/vec.h"
+ #include "Math/mat.h"
+@@ -264,6 +265,8 @@ public:
+ 	};
+ 
+ 	std::map<std::string, EInputKey> activeInputButtons;
++	std::set<std::string> buttonsPressedThisFrame; // a tap shorter than a frame still counts for one tick
++	std::set<std::string> deferredButtonReleases;
+ 	std::map<std::string, ActiveInputAxis> activeInputAxes;
+ 
+ 	std::function<void()> tickDebugger;
+diff --git a/SurrealEngine/Packages/Core/UObject.cpp b/SurrealEngine/Packages/Core/UObject.cpp
+index b56a878..fae3b0a 100644
+--- a/SurrealEngine/Packages/Core/UObject.cpp
++++ b/SurrealEngine/Packages/Core/UObject.cpp
+@@ -5,6 +5,7 @@
+ #include "Packages/Engine/Actors/UActor.h"
+ #include "Properties/UProperty.h"
+ #include "Properties/UBoolProperty.h"
++#include "Properties/UByteProperty.h"
+ #include "Package/Package.h"
+ #include "Package/PackageManager.h"
+ #include "VM/ScriptCall.h"
+@@ -320,7 +321,11 @@ void UObject::SetInt(const NameString& name, uint32_t value)
+ void UObject::SetBool(const NameString& name, bool value)
+ {
+ 	UProperty* prop = GetMemberProperty(name);
+-	static_cast<UBoolProperty*>(prop)->SetBool(PropertyData.Ptr(prop), value);
++	// Input buttons are bytes in UT (input byte bFire), bools in some other games.
++	if (UObject::TryCast<UByteProperty>(prop))
++		*static_cast<uint8_t*>(PropertyData.Ptr(prop)) = value ? 1 : 0;
++	else
++		static_cast<UBoolProperty*>(prop)->SetBool(PropertyData.Ptr(prop), value);
+ }
+ 
+ void UObject::SetFloat(const NameString& name, float value)
+-- 
+2.56.1.windows.2
+

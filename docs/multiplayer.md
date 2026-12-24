@@ -401,7 +401,14 @@ URL con más de una (`?Name=X?Password=Y` quedaba sin `Password`).
 Se entra como espectador con `?OverrideClass=Botpack.CHSpectator`, la opción que lee el `Login` de
 `DeathMatchPlus`. El servidor acepta hasta `MaxSpectators`. En el launcher es la casilla **Entrar
 como espectador**. Probado en 436 y 469: el espectador recorre el mapa libre y ve a los jugadores.
-Todavía no sigue a un jugador con FIRE.
+Con **FIRE** pasa a seguir a cada jugador por turno (cámara detrás, "Now viewing from …", con su
+vida y arma en el HUD) y, después del último, vuelve a la cámara libre.
+
+`CHSpectator.Fire` solo actúa en el servidor, que lo llama desde `ServerMove` cuando el cliente
+manda la marca de disparo, y esa marca sale de `bFire`. Faltaban dos cosas (parche 0035): `bFire` es
+un `byte` en UT y el motor lo escribía como `bool`, así que nunca se ponía en 1; y un toque corto en
+el teléfono soltaba el botón en el mismo cuadro en que se apretaba, antes de que el juego lo viera.
+Ahora un botón apretado y soltado en el mismo cuadro queda apretado durante un tick.
 
 ## Plan de pruebas
 
@@ -509,9 +516,12 @@ Android no puede cargar: **los servidores con ACE no se pueden jugar desde Andro
 se ve si un servidor usa ACE (`\rules\` no lista los mutators). Falta probar un servidor 451 sin ACE
 (marcador, disparo y cambio de mapa).
 
+Cuando el servidor usa NPLoader o ACE (paquetes `NPLoader*`, `ACEv*` o `IACE*` en su mapa de
+paquetes) y desconecta al jugador o cierra el juego, el motor lo explica (parche 0036) y el
+launcher muestra **Servidor no compatible**: "Este servidor usa el anti-trampas ACE…".
+
 ## Pendientes conocidos
 
-- Espectador: seguir con la cámara a un jugador (FIRE).
 - Servidores públicos: se probó uno 451 (CTF BunnyTrack con mods: Nexgen, BTPlusPlus, NPLoader).
   Ver "Prueba en un servidor público 451".
 - Unreal Gold en red.
