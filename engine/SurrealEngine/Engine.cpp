@@ -2512,9 +2512,16 @@ static void SetScriptBoolProperty(UObject* obj, const char* name, bool value)
 }
 
 // The UWindow edit box that currently takes typed text, if any
+// UWindow is open: the menu (bUWindowActive), or the console key's "quick" mode (bQuickKeyEnable),
+// where the game keeps running and bUWindowActive stays false but the console is in state UWindow.
+static bool IsUWindowOpen(UObject* console)
+{
+	return console && (GetScriptBoolProperty(console, "bUWindowActive") || console->GetStateName() == NameString("UWindow"));
+}
+
 static UObject* GetUWindowFocusedEditBox(UObject* console)
 {
-	if (!GetScriptBoolProperty(console, "bUWindowActive"))
+	if (!IsUWindowOpen(console))
 		return nullptr;
 	UObject* focus = GetScriptObjectProperty(GetScriptObjectProperty(console, "Root"), "KeyFocusWindow");
 	if (focus && focus->IsA("UWindowEditBox") &&
@@ -2562,7 +2569,7 @@ static bool GetUWindowCanvasRect(UObject* console, UObject* win, float& x, float
 
 static bool IsUWindowTextInputActive(UObject* console)
 {
-	if (!GetScriptBoolProperty(console, "bUWindowActive"))
+	if (!IsUWindowOpen(console))
 		return false;
 
 	// The UWindow system console window (` key) has an edit line that always takes keys
