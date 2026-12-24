@@ -1,0 +1,185 @@
+From c6d65194861ebf4c7d9245d396e749a7569e1d99 Mon Sep 17 00:00:00 2001
+From: Hiigaaran <7771808+Hiigaaran@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 01:06:29 -0300
+Subject: [PATCH] Join public servers with mods: .uz signature 5678, cached
+ maps, missing inis
+
+Found joining a public UT 451 server (BunnyTrack with Nexgen, BTPlusPlus and NPLoader):
+- .uz files with signature 5678 (read by ucc 451, written by another tool) have one more run
+  length stage between Huffman and move-to-front.
+- LoadMap now uses the file a download registered with SetPackageFile before the map folders.
+- A config file that does not exist reads as empty (defaults), as mods read their own ini.
+- An unreadable TextBuffer (NPLoader's obfuscated ScriptText) stays empty instead of failing
+  its class.
+- DelayLoadNow catches each object's failure: a single bad object no longer leaves the rest of
+  the queue pending, which made every later load (movers, the player's PRI) fail too.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ SurrealEngine/Net/UzFile.cpp                | 14 +++++++++-
+ SurrealEngine/Net/UzFile.h                  |  2 ++
+ SurrealEngine/Package/IniFile.cpp           |  6 ++++-
+ SurrealEngine/Package/PackageManager.cpp    | 18 ++++++++++++-
+ SurrealEngine/Packages/Core/UTextBuffer.cpp | 29 +++++++++++++++------
+ 5 files changed, 58 insertions(+), 11 deletions(-)
+
+diff --git a/SurrealEngine/Net/UzFile.cpp b/SurrealEngine/Net/UzFile.cpp
+index 80d284f..b4ce485 100644
+--- a/SurrealEngine/Net/UzFile.cpp
++++ b/SurrealEngine/Net/UzFile.cpp
+@@ -211,7 +211,10 @@ namespace
+ 
+ bool DecompressUz(const std::vector<uint8_t>& in, std::vector<uint8_t>& out, std::string& fileName, std::string& error)
+ {
+-	if (in.size() < 5 || ReadU32(in.data()) != 1234)
++	// 5678 is a variant some servers' redirects use (not written by ucc 436, 451 or 469, but read
++	// by them): one more run length stage between Huffman and move-to-front.
++	uint32_t signature = in.size() >= 5 ? ReadU32(in.data()) : 0;
++	if (signature != 1234 && signature != 5678)
+ 	{
+ 		error = "not a .uz file";
+ 		return false;
+@@ -234,6 +237,15 @@ bool DecompressUz(const std::vector<uint8_t>& in, std::vector<uint8_t>& out, std
+ 		error = "bad Huffman data in .uz file";
+ 		return false;
+ 	}
++	if (signature == 5678)
++	{
++		if (!UndoRunLength(a, b))
++		{
++			error = "bad run length data in .uz file";
++			return false;
++		}
++		a.swap(b);
++	}
+ 	UndoMoveToFront(a);
+ 	if (!UndoBurrowsWheeler(a, b))
+ 	{
+diff --git a/SurrealEngine/Net/UzFile.h b/SurrealEngine/Net/UzFile.h
+index 991457d..e3c0117 100644
+--- a/SurrealEngine/Net/UzFile.h
++++ b/SurrealEngine/Net/UzFile.h
+@@ -8,5 +8,7 @@
+ // 469). Written from the observed format, see docs/multiplayer.md:
+ //   int32 1234, FString file name, then four stages undone in this order:
+ //   Huffman (one stream), move-to-front, Burrows-Wheeler (blocks) and run length.
++// Signature 5678 (seen on a 451 server's redirect, read by ucc 451) adds one run length stage
++// between Huffman and move-to-front.
+ // Returns false and a message in error when the data is not a valid .uz file.
+ bool DecompressUz(const std::vector<uint8_t>& in, std::vector<uint8_t>& out, std::string& fileName, std::string& error);
+diff --git a/SurrealEngine/Package/IniFile.cpp b/SurrealEngine/Package/IniFile.cpp
+index 9c41896..1b1f558 100644
+--- a/SurrealEngine/Package/IniFile.cpp
++++ b/SurrealEngine/Package/IniFile.cpp
+@@ -5,6 +5,7 @@
+ #include "Utils/Convert.h"
+ #include "MurmurHash3/MurmurHash3.h"
+ #include <algorithm>
++#include <filesystem>
+ 
+ static uint32_t HashIniString(const std::string& str)
+ {
+@@ -20,7 +21,10 @@ static uint32_t HashIniString(const std::string& str)
+ 
+ IniFile::IniFile(const std::string& filename)
+ {
+-	std::string text = File::read_all_text(filename);
++	// A config file that does not exist yet (a mod's own ini, on a client that just downloaded the
++	// mod) reads as empty, so every value keeps its default.
++	std::error_code ec;
++	std::string text = std::filesystem::exists(filename, ec) ? File::read_all_text(filename) : std::string();
+ 	size_t pos = 0;
+ 	std::string line;
+ 	std::string sectionName;
+diff --git a/SurrealEngine/Package/PackageManager.cpp b/SurrealEngine/Package/PackageManager.cpp
+index d492126..f96c43c 100644
+--- a/SurrealEngine/Package/PackageManager.cpp
++++ b/SurrealEngine/Package/PackageManager.cpp
+@@ -7,6 +7,7 @@
+ #include "PackageWriter.h"
+ #include "Utils/File.h"
+ #include "Utils/StrTools.h"
++#include "Utils/Logger.h"
+ #include "VM/NativeFunc.h"
+ #include "Packages/ConSys/UConAudioList.h"
+ #include "Packages/ConSys/UConCamera.h"
+@@ -393,6 +394,12 @@ Package* PackageManager::LoadMap(const std::string& path)
+ 			mapFilename.replace_filename(mapName); // Workaround against case sensitivity problems under Linux.
+ 	}
+ 
++	// A map downloaded from a server (Engine sets its cache file with SetPackageFile) comes first:
++	// it is the one whose GUID the server asked for.
++	auto cached = packageFilenames.find(NameString(mapFilename.stem().string()));
++	if (cached != packageFilenames.end() && fs::exists(cached->second))
++		return GC::Alloc<Package>(this, mapFilename.stem().string(), cached->second);
++
+ 	// Check the map name against the map folders we know
+ 	// This should work if path only contains the map name and not any "."s or ".."s
+ 	for (auto& folder : mapFolders)
+@@ -669,7 +676,16 @@ void PackageManager::DelayLoadNow()
+ 
+ 		UObject* obj = delayLoads.back();
+ 		delayLoads.pop_back();
+-		obj->LoadNow();
++		try
++		{
++			obj->LoadNow();
++		}
++		catch (const std::exception& e)
++		{
++			// One object that does not load (a mod package this loader cannot read yet) must not
++			// leave the rest of the queue pending: every later load would stop on it and fail too.
++			LogMessage("Could not load " + obj->Name.ToString() + ": " + e.what());
++		}
+ 	}
+ }
+ 
+diff --git a/SurrealEngine/Packages/Core/UTextBuffer.cpp b/SurrealEngine/Packages/Core/UTextBuffer.cpp
+index 93f93cf..b1e38f9 100644
+--- a/SurrealEngine/Packages/Core/UTextBuffer.cpp
++++ b/SurrealEngine/Packages/Core/UTextBuffer.cpp
+@@ -1,20 +1,33 @@
+ 
+ #include "Precomp.h"
+ #include "UTextBuffer.h"
++#include "Utils/Logger.h"
+ 
+ void UTextBuffer::Load(ObjectStream* stream)
+ {
+-	UObject::Load(stream);
++	try
++	{
++		UObject::Load(stream);
+ 
+-	Pos = stream->ReadUInt32();
+-	Top = stream->ReadUInt32();
++		Pos = stream->ReadUInt32();
++		Top = stream->ReadUInt32();
+ 
+-	int size = stream->ReadIndex();
+-	if (size > 0)
++		int size = stream->ReadIndex();
++		if (size > 0)
++		{
++			Text.resize(size);
++			stream->ReadBytes(&Text[0], size);
++			if (!Text.empty() && Text.back() == 0) Text.pop_back();
++		}
++	}
++	catch (const std::exception& e)
+ 	{
+-		Text.resize(size);
+-		stream->ReadBytes(&Text[0], size);
+-		if (!Text.empty() && Text.back() == 0) Text.pop_back();
++		// Some obfuscated mod packages (NPLoader) put a bogus property in their ScriptText objects.
++		// The text is only the class source, which nothing needs to run it, so it stays empty.
++		LogMessage("Ignoring unreadable text " + Name.ToString() + ": " + e.what());
++		Pos = 0;
++		Top = 0;
++		Text.clear();
+ 	}
+ }
+ 
+-- 
+2.56.1.windows.2
+

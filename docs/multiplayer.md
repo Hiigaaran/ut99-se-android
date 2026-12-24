@@ -325,6 +325,10 @@ entrada y salida. Los dos generan los mismos bytes. El archivo es:
      agregan los que faltan y la cuenta vuelve a cero.
 3. `Net/UzFile.cpp` lo implementa. Reproduce byte a byte `Engine.u` (1,2 MB, cuatro bloques) y
    otros cuatro archivos comprimidos con 436, y uno comprimido con 469.
+4. **Firma 5678.** El redirect de un servidor público 451 tenía mapas con la firma 5678. `ucc compress`
+   de 436, 451 y 469 no la genera, pero `ucc decompress` de 451 sí la lee (cinco etapas en vez de
+   cuatro). Comparando con lo que da `ucc decompress`: es el mismo formato con una etapa más de
+   run-length entre Huffman y move-to-front. Probado con un mapa de 5,1 MB, byte a byte.
 
 ### Navegador de servidores en la red local
 
@@ -375,7 +379,7 @@ En el launcher, `InternetBrowser.java` (botón **Internet** del diálogo Conecta
 - pide la lista a todos los maestros en paralelo y junta las direcciones;
 - manda `\info\` a cada servidor y recibe en otro hilo, para medir bien el ping;
 - muestra nombre, mapa, tipo de juego, jugadores, ping y versión, ordenados por ping;
-- filtros: solo versiones compatibles (432 a 436 y 469) y solo servidores con jugadores.
+- filtros: solo versiones compatibles (432 a 436, 451 y 469) y solo servidores con jugadores.
 
 ### Contraseña
 
@@ -479,9 +483,35 @@ Todavía no sigue a un jugador con FIRE.
 - Se corrigió un error de SurrealEngine: `Package::GetExportName` asignaba sobre una referencia y
   sobrescribía la tabla de exports.
 
+## Prueba en un servidor público 451
+
+Con permiso, desde el emulador y el UT 451, se entró a un solo servidor de la lista que reporta
+versión 451, con un nombre genérico. Se encontró y arregló:
+
+- La lista de Internet ocultaba los servidores 451 ("solo versiones compatibles" era 432 a 436 y
+  469). 451 usa los mismos paquetes base que 436, así que ahora también cuenta.
+- El mapa venía como `.uz` de firma 5678 (ver "Formato `.uz`").
+- El mapa bajado al caché no se usaba: `PackageManager::LoadMap` solo miraba las carpetas de mapas.
+  Ahora usa primero el archivo que la descarga registró.
+- Los mods del servidor leen su propio `.ini` (`Nexgen.ini`, `BTRecords.ini`...), que el cliente no
+  tiene. Un `.ini` que no existe ahora se lee vacío (valores por defecto), como en UE1.
+- `NPLoader_v17` está ofuscado: sus objetos `ScriptText` traen una propiedad falsa que hace leer
+  fuera del objeto. Ese texto es solo el código fuente de la clase; si no se puede leer, queda vacío.
+- Cuando un objeto fallaba al cargar, los demás objetos pendientes quedaban en la cola y cada carga
+  posterior (los movers del mapa, el `PlayerReplicationInfo` propio) chocaba con el siguiente y
+  también fallaba. Ahora cada objeto falla solo.
+
+Con eso el cliente baja todo (el mapa y unos 20 paquetes por el redirect), carga el mapa y el
+jugador se mueve. Pero ese servidor usa **NPLoader con ACE** (anti-trampas): después de entrar busca
+sus módulos nativos (`NPLoaderLL_v17.so`, `ACEv10e_C.dll`) y, como no están, desconecta al jugador
+("Installation of new mods required"). Son bibliotecas nativas de Windows y Linux x86, que un cliente
+Android no puede cargar: **los servidores con ACE no se pueden jugar desde Android.** Desde afuera no
+se ve si un servidor usa ACE (`\rules\` no lista los mutators). Falta probar un servidor 451 sin ACE
+(marcador, disparo y cambio de mapa).
+
 ## Pendientes conocidos
 
 - Espectador: seguir con la cámara a un jugador (FIRE).
-- Entrar a servidores públicos de Internet: la lista funciona, pero en las pruebas solo se entró a
-  servidores locales.
+- Servidores públicos: se probó uno 451 (CTF BunnyTrack con mods: Nexgen, BTPlusPlus, NPLoader).
+  Ver "Prueba en un servidor público 451".
 - Unreal Gold en red.

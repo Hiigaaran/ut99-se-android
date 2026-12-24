@@ -267,7 +267,7 @@ public class LauncherActivity extends Activity {
                 .setTitle("Conectar a un servidor")
                 .setMessage(game.isUT400()
                         ? "Con los datos de UT 400 solo se puede entrar a servidores 400 (los de 432 en adelante piden los paquetes de su versión)."
-                        : "Servidores de UT99 436 y 469. Los paquetes que falten se descargan del servidor.")
+                        : "Servidores de UT99 436, 451 y 469. Los paquetes que falten se descargan del servidor.")
                 .setView(form)
                 .setPositiveButton("Conectar", (d, which) -> {
                     String server = address.getText().toString().trim();
@@ -373,7 +373,7 @@ public class LauncherActivity extends Activity {
         box.setPadding(dp(16), dp(4), dp(16), 0);
         TextView status = new TextView(this);
         CheckBox compatibleOnly = new CheckBox(this);
-        compatibleOnly.setText(game.isUT400() ? "Solo versiones compatibles (400)" : "Solo versiones compatibles (436 y 469)");
+        compatibleOnly.setText(game.isUT400() ? "Solo versiones compatibles (400)" : "Solo versiones compatibles (436, 451 y 469)");
         compatibleOnly.setChecked(true);
         CheckBox withPlayers = new CheckBox(this);
         withPlayers.setText("Solo con jugadores");
