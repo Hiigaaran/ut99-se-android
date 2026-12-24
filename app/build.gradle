@@ -22,12 +22,22 @@ android {
 
     // Fixed debug key shared by every build environment, so APKs from different machines
     // can be installed over each other (no INSTALL_FAILED_UPDATE_INCOMPATIBLE).
+    // A release build in CI can sign with a private key instead: the workflow sets
+    // RELEASE_KEYSTORE_FILE (and its passwords and alias) from the repository secrets.
+    def releaseKeystore = System.getenv('RELEASE_KEYSTORE_FILE')
     signingConfigs {
         ut99se {
-            storeFile rootProject.file('keystore/ut99se-debug.keystore')
-            storePassword 'android'
-            keyAlias 'ut99se'
-            keyPassword 'android'
+            if (releaseKeystore) {
+                storeFile file(releaseKeystore)
+                storePassword System.getenv('RELEASE_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('RELEASE_KEY_ALIAS')
+                keyPassword System.getenv('RELEASE_KEY_PASSWORD')
+            } else {
+                storeFile rootProject.file('keystore/ut99se-debug.keystore')
+                storePassword 'android'
+                keyAlias 'ut99se'
+                keyPassword 'android'
+            }
         }
     }
 
@@ -35,8 +45,8 @@ android {
         applicationId 'org.ut99se.android'
         minSdk 29
         targetSdk 36
-        versionCode 8
-        versionName '0.4.2'
+        versionCode 9
+        versionName '1.0.0'
 
         ndk {
             abiFilters 'arm64-v8a', 'x86_64'

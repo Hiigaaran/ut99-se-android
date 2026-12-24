@@ -8,12 +8,11 @@ motor Unreal Engine 1, con render por Vulkan.
 El APK **no incluye datos del juego**: cada persona importa los archivos de su propia copia de UT99 o
 Unreal Gold.
 
-> Estado: **pre-alpha (0.4.x)**. Funciona y se puede jugar contra bots. El multijugador está en
-> desarrollo: ya se puede entrar a servidores de UT 436, 451 y 469 con el botón **Conectar**, por
-> dirección, buscando en la red local o en la lista de servidores de Internet. Se bajan los paquetes que falten (también `.uz`) y se
-> sigue jugando cuando el servidor cambia de mapa (ver [docs/multiplayer.md](docs/multiplayer.md)). Hay errores conocidos (ver abajo). Probado en el emulador de Android Studio con un perfil parecido a un
-> Samsung Galaxy S26 (2340×1080, Android 16, x86_64) y en un Galaxy S26 real (unos 72 FPS en
-> DM-Deck16][ con 4 bots).
+> Estado: **1.0.0**. Se juega offline contra bots en Unreal Tournament (probado con 436 y 451) y Unreal Gold,
+> y en red en servidores de UT 436, 451 y 469 (salvo los que usan el anti-trampas ACE). Probado en el
+> emulador de Android Studio con un perfil parecido a un Samsung Galaxy S26 (2340×1080, Android 16,
+> x86_64) y en un Galaxy S26 real (unos 72 FPS en DM-Deck16][ con 4 bots). Hay limitaciones conocidas
+> (ver abajo).
 
 ## Capturas
 
@@ -30,37 +29,24 @@ Unreal Gold.
 | ![DM-Deck16][ con 8 bots](docs/images/ut-deck16.jpg) | ![Practice Session recuerda la última partida](docs/images/ut-practice-saved.jpg) |
 | DM-Deck16][: botmatch de 12 minutos sin crecer la memoria | Practice Session recuerda el tipo de juego y el mapa |
 
-## Novedades de v0.4.2
+## Novedades de v1.0.0
 
-- **Consola y chat:** `CON` y `CHAT` abren el teclado del teléfono y toman el texto.
-- **Espectador:** con **FIRE** sigue a cada jugador por turno (cámara detrás, con su vida en el HUD)
-  y después del último vuelve a la cámara libre. Probado con servidores 436 y 469.
-- **Toques cortos:** un toque más corto que un cuadro ya no se pierde (disparo, salto…).
-- **Servidores con ACE:** el anti-trampas ACE (NPLoader) necesita módulos nativos de Windows o Linux
-  y no funciona en Android; el launcher ahora avisa con **Servidor no compatible**.
-- **UT 451 en servidores públicos:** archivos `.uz` del formato de 451, mapas ya bajados a `Cache/`,
-  paquetes con mods que antes hacían fallar la carga. El filtro de la lista incluye 451.
-- **Bots:** apuntan como en el original (la inclinación de la vista estaba mal), caen menos al ácido
-  y en DM-Turbine ya no se quedan yendo y viniendo entre dos puntos: recorren lo mismo que en el
-  original (ver [docs/damage-and-bots.md](docs/damage-and-bots.md)).
+Primera versión estable. Reúne todo lo de las versiones 0.x (ver [CHANGELOG.md](CHANGELOG.md)):
 
-## Novedades de v0.4.1
+- multijugador en servidores de UT 436, 451 y 469, con descargas, contraseñas, espectador y cambio
+  de mapa;
+- consola y chat con el teclado del teléfono;
+- bots que se mueven, apuntan y recogen ítems casi como en el original (DM-Deck16][ y DM-Turbine
+  medidos contra el UT de PC);
+- daño de armas comparado con el original en 405 casos;
+- controles táctiles y gamepad con el mismo esquema en UT y Unreal Gold.
 
-- **Controles:** stick de movimiento analógico, esquema de gamepad moderno igual en UT y Unreal Gold,
-  y los controles táctiles se ven en los Samsung (ver [docs/controls.md](docs/controls.md)).
-- **Daño de armas:** los disparos a quemarropa y desde dentro de un enemigo ya hacen daño (armas de
-  impacto instantáneo, fragmentos del Flak, Shock, Ripper, Pulse, Bio), y las explosiones ya no
-  atraviesan paredes. Comparado con el UT original en 405 casos de prueba.
-- **Bots:** se atascan mucho menos (paredes, rampas, el aire, el agua), ya no caen al ácido una y otra
-  vez, recogen los ítems sobre los que están parados y saltan hacia donde deben. Matan algo menos que
-  en el original; lo pendiente está en [docs/damage-and-bots.md](docs/damage-and-bots.md).
-- **UT 451:** probado contra un servidor 451 (parche UTPG 451b) y offline con datos 451. El launcher
-  ahora muestra la versión exacta de cada instalación de UT (por ejemplo `UT 436` o `UT 451`).
-- **UT 400:** se reconoce por sus paquetes v68 (ver [docs/v400.md](docs/v400.md)).
+**El APK se firma con una llave nueva.** Si tienes una versión 0.x, mira
+[Actualizar desde una versión 0.x](#actualizar-desde-una-versión-0x).
 
-## Qué funciona (v0.4.2)
+## Qué funciona (v1.0.0)
 
-- **Multijugador (en desarrollo).** Servidores de UT 436, 451 y 469:
+- **Multijugador.** Servidores de UT 436, 451 y 469:
   - botón **Conectar** con dirección y nombre, **Buscar en LAN** o **Internet** (lista de los servidores
     maestros de la comunidad, con ping y filtro de versiones compatibles);
   - servidores con contraseña (se pide y se recuerda) y modo espectador;
@@ -69,10 +55,13 @@ Unreal Gold.
   - cuando el servidor cambia de mapa, el juego se reconecta y carga el siguiente;
   - **los servidores con el anti-trampas ACE (NPLoader) no se pueden jugar desde Android**: ACE
     necesita módulos nativos de Windows o Linux y desconecta al jugador. El launcher lo avisa.
-- **Juegos.** Unreal Tournament (paquetes v432 o superior, probado con 436 y 451) y Unreal Gold (225–227).
-  UT 400 (CD original de 1999) se reconoce por sus paquetes v68; sin probar todavía con datos 400 reales
-  (ver [docs/v400.md](docs/v400.md)).
-  Se pueden instalar los dos a la vez.
+- **Juegos.**
+  - Unreal Tournament: paquetes v432 o superior, probado offline con 436 y 451; con 469,
+    en red.
+  - Unreal Gold (225–227), solo offline.
+  - UT 400 (CD original de 1999) se reconoce por sus paquetes v68; sin probar todavía con datos 400
+    reales (ver [docs/v400.md](docs/v400.md)).
+  - Se pueden instalar varios a la vez.
 - **Importar datos.** Desde una carpeta o un ZIP con el selector de archivos de Android. También se
   puede copiar la carpeta del juego a `Android/data/org.ut99se.android/files/games`.
 - **Render Vulkan 1.2** a unos 60 FPS en el emulador:
@@ -104,6 +93,14 @@ Unreal Gold.
   de la vista y la zona muerta se ajustan en el launcher. Detalles en [docs/controls.md](docs/controls.md).
 
 ## Errores conocidos y pendientes
+
+- **Servidores con ACE.** El anti-trampas ACE (NPLoader) necesita módulos nativos de Windows o Linux:
+  esos servidores desconectan al jugador de Android. El launcher lo avisa. Desde la lista no se ve si
+  un servidor usa ACE.
+- **Unreal Gold en red.** Todavía no.
+- **UT 400.** Se reconoce, pero falta probarlo con datos 400 reales.
+- **Bots.** Se matan entre ellos algo menos que en el original y caen al ácido de DM-Deck16][ un poco
+  más (ver [docs/damage-and-bots.md](docs/damage-and-bots.md)).
 
 - **Memoria en UT tras estabilizar.** Después de ~8 minutos queda un crecimiento residual de
   ~0.6 MB/min (cachés de mallas y sonidos que se llenan la primera vez que aparece cada modelo).
@@ -137,14 +134,15 @@ La memoria venía de dos lados:
 
 ## Hoja de ruta
 
-1. APK funcional validado con pruebas visuales y de ejecución (en curso).
-2. Multijugador (en curso: servidores 436, 451 y 469 probados en red local).
-3. Soporte de UT99 v400 (en curso: detección y red listas; falta probar con datos 400 reales).
+1. APK funcional validado con pruebas visuales y de ejecución: hecho (1.0.0).
+2. Multijugador: hecho para UT 436, 451 y 469 (probado en red local y en un servidor público 451).
+3. Soporte de UT99 v400: detección y red listas; falta probar con datos 400 reales.
+4. Lo que salga del uso diario: los reportes van en
+   [Issues](https://github.com/Hiigaaran/ut99-se-android/issues).
 
 ## Instalar
 
-1. Descarga el APK desde [Releases](https://github.com/Hiigaaran/ut99-se-android/releases) o desde los
-   artefactos de [Actions](https://github.com/Hiigaaran/ut99-se-android/actions).
+1. Descarga el APK desde [Releases](https://github.com/Hiigaaran/ut99-se-android/releases).
 2. Instálalo. Requisitos:
    - Android 10 o superior;
    - procesador arm64-v8a o x86_64;
@@ -158,6 +156,32 @@ Para jugar con UT 451, aplica el parche UTPG 451 a tu copia en el PC y después 
 el parche encima de una instalación que ya está en el teléfono, reemplaza los archivos de `System`.
 Los nombres del parche vienen en minúsculas (`core.u`, `engine.u`). La memoria compartida de Android
 no distingue mayúsculas, así que reemplazan a `Core.u` y `Engine.u`.
+
+### Actualizar desde una versión 0.x
+
+La 1.0.0 está firmada con otra llave que las 0.x, así que Android no la instala encima. Una sola vez:
+
+1. Desinstala la versión 0.x. **No marques "conservar datos"**: con los datos guardados de la llave
+   anterior, Android rechaza la instalación nueva.
+2. Instala la 1.0.0.
+3. Vuelve a importar tus juegos con **Importar carpeta** o **Importar ZIP**.
+
+Desinstalar borra también las partidas guardadas y la configuración (`System/*.ini`) de cada juego.
+Si quieres conservarlas, cópialas antes con un PC (`adb pull /sdcard/Android/data/org.ut99se.android/files/games`)
+y vuelve a ponerlas después de importar.
+
+Desde la 1.0.0, las versiones nuevas se instalan encima. Al desinstalar, Android ofrece conservar los
+datos.
+
+### Verificar el APK
+
+Los releases desde la 1.0.0 se firman con este certificado (huella SHA-256):
+
+```
+09:D0:19:7C:4C:78:E6:ED:AF:D6:BD:D0:08:58:8B:6C:BA:08:A5:0E:D3:3F:6C:99:84:6D:CE:1D:04:11:36:4A
+```
+
+Para comprobarlo: `apksigner verify --print-certs ut99se-1.0.0.apk`.
 
 ## Compilar
 
@@ -181,16 +205,18 @@ submódulos que descargar.
 Para publicar una versión, sube un tag con la versión del `app/build.gradle`:
 
 ```sh
-git tag v0.4.2
-git push origin v0.4.2
+git tag -a v1.0.0 -m "v1.0.0"
+git push origin v1.0.0
 ```
 
-El workflow crea el release y adjunta `ut99se-0.4.2.apk`.
+El workflow crea el release y adjunta `ut99se-1.0.0.apk`. Los tags `v0.*` salen como pre-release.
 
-> El APK se firma con `keystore/ut99se-debug.keystore`. Esa llave es pública y sirve **solo para
-> builds de desarrollo**: permite instalar una versión encima de otra, pero cualquiera puede firmar con
-> ella. Antes de una distribución pública (por ejemplo, en una tienda) hay que cambiarla por una llave
-> privada guardada como secreto del repositorio.
+> **Firma.** Los builds de tags (y los que se lanzan a mano en Actions) se firman con la llave privada
+> del proyecto, que el workflow lee de los secretos del repositorio `RELEASE_KEYSTORE_BASE64`,
+> `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS` y `RELEASE_KEY_PASSWORD`. Los demás builds (cada
+> push, los pull requests y los builds locales) usan `keystore/ut99se-debug.keystore`: esa llave es
+> pública y sirve **solo para desarrollo**. Un APK de desarrollo no se instala encima de un release ni
+> al revés.
 
 ## Estructura
 
@@ -199,9 +225,10 @@ El workflow crea el release y adjunta `ut99se-0.4.2.apk`.
 | `app/` | App Android: launcher, importador, actividad del juego (SDLActivity) y controles táctiles |
 | `engine/` | SurrealEngine modificado para Android. [`engine/UPSTREAM.md`](engine/UPSTREAM.md) lista el commit base y los cambios |
 | `third_party/SDL3/` | SDL 3.4.22 sin modificar (sin su `android-project`: la app trae su propia copia de las clases Java de SDL) |
+| `tools/` | Herramientas de prueba: mutators de comparación con el UT original (`dtest`) y de red (`net`) |
 | `patches/engine/` | Los cambios al motor como parches `git format-patch` sobre upstream |
 | `docs/images/` | Capturas |
-| `keystore/` | Llave de firma de desarrollo |
+| `keystore/` | Llave de firma de desarrollo (los releases usan una llave privada) |
 
 ## Créditos
 

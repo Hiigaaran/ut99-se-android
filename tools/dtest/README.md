@@ -81,3 +81,14 @@ cada tick de nado (`DTBOTS sw`).
 7 puntos del ácido de DM-Deck16][ y registra si sale y cuánto tarda (`DTSLIME out`/`died`). En los 7
 primeros también registra qué nodos de ruta ve alcanzables (`DTSLIME reach`) y el primer paso de la ruta
 hacia varios nodos del mapa (`DTSLIME path`).
+
+## DTWalk: cómo termina un movimiento
+
+`DTWalk` (con `DTWalkPawn`, un pawn sin IA) camina en DM-Turbine de `PlayerStart6` a `PathNode81`,
+primero con `MoveTo` y después con `MoveToward`, y escribe cada tick la posición, la velocidad, la
+aceleración y cuándo terminó el movimiento (`DTWALK run=...`). Antes registra el piso a lo largo de la
+línea (`DTWALK floor` y `boxfloor`). Así se midió que en el original un movimiento a pie termina a
+unas 6 unidades del destino y deja la aceleración en 0 (parche 0037).
+
+- Original: `UCC server "DM-Turbine?Game=Botpack.DeathMatchPlus?Mutator=DTest.DTWalk" -multihome=127.0.0.1`
+- SurrealEngine: `DM-Turbine?Game=Botpack.DeathMatchPlus?Mutator=DTest.DTWalk?SpectatorOnly=1`

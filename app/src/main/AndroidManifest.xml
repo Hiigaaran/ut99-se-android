@@ -15,6 +15,7 @@
 
     <application
         android:allowBackup="false"
+        android:hasFragileUserData="true"
         android:appCategory="game"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
