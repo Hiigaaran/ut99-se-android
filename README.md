@@ -30,6 +30,20 @@ Unreal Gold.
 | ![DM-Deck16][ con 8 bots](docs/images/ut-deck16.jpg) | ![Practice Session recuerda la última partida](docs/images/ut-practice-saved.jpg) |
 | DM-Deck16][: botmatch de 12 minutos sin crecer la memoria | Practice Session recuerda el tipo de juego y el mapa |
 
+## Novedades de v0.4.2
+
+- **Consola y chat:** `CON` y `CHAT` abren el teclado del teléfono y toman el texto.
+- **Espectador:** con **FIRE** sigue a cada jugador por turno (cámara detrás, con su vida en el HUD)
+  y después del último vuelve a la cámara libre. Probado con servidores 436 y 469.
+- **Toques cortos:** un toque más corto que un cuadro ya no se pierde (disparo, salto…).
+- **Servidores con ACE:** el anti-trampas ACE (NPLoader) necesita módulos nativos de Windows o Linux
+  y no funciona en Android; el launcher ahora avisa con **Servidor no compatible**.
+- **UT 451 en servidores públicos:** archivos `.uz` del formato de 451, mapas ya bajados a `Cache/`,
+  paquetes con mods que antes hacían fallar la carga. El filtro de la lista incluye 451.
+- **Bots:** apuntan como en el original (la inclinación de la vista estaba mal), caen menos al ácido
+  y en DM-Turbine ya no se quedan yendo y viniendo entre dos puntos: recorren lo mismo que en el
+  original (ver [docs/damage-and-bots.md](docs/damage-and-bots.md)).
+
 ## Novedades de v0.4.1
 
 - **Controles:** stick de movimiento analógico, esquema de gamepad moderno igual en UT y Unreal Gold,
@@ -44,7 +58,7 @@ Unreal Gold.
   ahora muestra la versión exacta de cada instalación de UT (por ejemplo `UT 436` o `UT 451`).
 - **UT 400:** se reconoce por sus paquetes v68 (ver [docs/v400.md](docs/v400.md)).
 
-## Qué funciona (v0.4.1)
+## Qué funciona (v0.4.2)
 
 - **Multijugador (en desarrollo).** Servidores de UT 436, 451 y 469:
   - botón **Conectar** con dirección y nombre, **Buscar en LAN** o **Internet** (lista de los servidores
@@ -167,11 +181,11 @@ submódulos que descargar.
 Para publicar una versión, sube un tag con la versión del `app/build.gradle`:
 
 ```sh
-git tag v0.4.1
-git push origin v0.4.1
+git tag v0.4.2
+git push origin v0.4.2
 ```
 
-El workflow crea el release y adjunta `ut99se-0.4.1.apk`.
+El workflow crea el release y adjunta `ut99se-0.4.2.apk`.
 
 > El APK se firma con `keystore/ut99se-debug.keystore`. Esa llave es pública y sirve **solo para
 > builds de desarrollo**: permite instalar una versión encima de otra, pero cualquiera puede firmar con
